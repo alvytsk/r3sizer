@@ -416,22 +416,15 @@ fn rule_switch_to_hybrid(
     };
 
     // Find the best alternative composite score among eligible samples.
-    let best_alternative = if diag.selection_mode == SelectionMode::BestSampleWithinBudget {
-        // Among budget-qualifying samples, find the one with lowest composite.
-        probes
-            .iter()
-            .filter(|p| p.metric_value <= diag.target_artifact_ratio)
-            .filter_map(|p| p.breakdown.as_ref().map(|b| (p, b.composite_score)))
-            .filter(|(_, c)| c.is_finite())
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-    } else {
-        // LeastBadSample: find the one with lowest composite among all.
-        probes
-            .iter()
-            .filter_map(|p| p.breakdown.as_ref().map(|b| (p, b.composite_score)))
-            .filter(|(_, c)| c.is_finite())
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-    };
+    // BestSampleWithinBudget ranks only budget-qualifying samples;
+    // LeastBadSample ranks all of them. A non-finite composite never wins.
+    let within_budget_only = diag.selection_mode == SelectionMode::BestSampleWithinBudget;
+    let best_alternative = probes
+        .iter()
+        .filter(|p| !within_budget_only || p.metric_value <= diag.target_artifact_ratio)
+        .filter_map(|p| p.breakdown.as_ref().map(|b| (p, b.composite_score)))
+        .filter(|(_, c)| c.is_finite())
+        .min_by(|a, b| a.1.total_cmp(&b.1));
 
     let (alt_sample, alt_composite) = match best_alternative {
         Some(pair) => pair,
@@ -1223,7 +1216,7 @@ mod tests {
         );
     }
 
-    // ── NaN tolerance (mirrors solve.rs) ─────────────────────────────
+    // ── NaN tolerance ───────────────────────────────────────────────
 
     #[test]
     fn nan_composite_does_not_panic_and_loses_ranking() {
@@ -1283,7 +1276,9 @@ mod tests {
             other => panic!("expected Explicit probes, got {other:?}"),
         }
 
-        // interpolate_from_probes sorts by strength too.
-        assert!(interpolate_from_probes(&diag.probe_samples, 0.4).is_some());
+        // interpolate_from_probes sorts by strength too, and must bridge the
+        // gap the NaN sample leaves: 0.05 → 0.30 gives 0.0001 + 0.6 × 0.0014.
+        let v = interpolate_from_probes(&diag.probe_samples, 0.2).unwrap();
+        assert!((v - 0.00094).abs() < 1e-7, "got {v}");
     }
 }

@@ -300,6 +300,11 @@ impl ProbeConfig {
     pub fn resolve(&self) -> Result<Vec<f32>, CoreError> {
         let mut values = match self {
             ProbeConfig::Range { min, max, count } => {
+                if !(min.is_finite() && max.is_finite()) {
+                    return Err(CoreError::InvalidParams(
+                        "probe range bounds must be finite".into(),
+                    ));
+                }
                 if *count < 4 {
                     return Err(CoreError::InvalidParams(
                         "probe range must have at least 4 samples".into(),
@@ -735,6 +740,14 @@ impl AutoSharpParams {
                 dense_count,
                 window_margin,
             } => {
+                if ![coarse_min, coarse_max, window_margin]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(CoreError::InvalidParams(
+                        "TwoPass coarse_min, coarse_max and window_margin must be finite".into(),
+                    ));
+                }
                 if *coarse_count < 3 {
                     return Err(CoreError::InvalidParams(
                         "TwoPass coarse_count must be >= 3".into(),
@@ -2116,6 +2129,39 @@ mod adaptive_tests {
         assert!(matches!(cfg.resolve(), Err(CoreError::InvalidParams(_))));
         let cfg = ProbeConfig::Explicit(vec![0.5, -0.2, 1.0, 1.5]);
         assert!(matches!(cfg.resolve(), Err(CoreError::InvalidParams(_))));
+    }
+
+    #[test]
+    fn range_and_two_pass_reject_non_finite_bounds() {
+        for bad in [f32::NAN, f32::INFINITY] {
+            for (min, max) in [(bad, 1.0), (0.5, bad)] {
+                let cfg = ProbeConfig::Range { min, max, count: 4 };
+                assert!(matches!(cfg.resolve(), Err(CoreError::InvalidParams(_))));
+
+                let params = AutoSharpParams {
+                    probe_strengths: ProbeConfig::TwoPass {
+                        coarse_count: 4,
+                        coarse_min: min,
+                        coarse_max: max,
+                        dense_count: 4,
+                        window_margin: 0.1,
+                    },
+                    ..AutoSharpParams::default()
+                };
+                assert!(params.validate().is_err(), "min={min} max={max}");
+            }
+            let params = AutoSharpParams {
+                probe_strengths: ProbeConfig::TwoPass {
+                    coarse_count: 4,
+                    coarse_min: 0.5,
+                    coarse_max: 1.0,
+                    dense_count: 4,
+                    window_margin: bad,
+                },
+                ..AutoSharpParams::default()
+            };
+            assert!(params.validate().is_err(), "window_margin={bad}");
+        }
     }
 
     #[test]
