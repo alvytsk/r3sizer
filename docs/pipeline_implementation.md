@@ -65,12 +65,13 @@ Validation is fail-fast; any violation returns `CoreError::InvalidParams`.
 
 Implementation: `crates/r3sizer-core/src/resize.rs`
 
-- Wraps the flat `Vec<f32>` as an `image::ImageBuffer<Rgb<f32>>` (zero-copy layout match)
-- Calls `imageops::resize` with `FilterType::Lanczos3`
+- Views the flat `Vec<f32>` as `fast_image_resize` `F32x3` pixels (zero-copy layout match) and resizes with `FilterType::Lanczos3`
+- Staged shrink: at shrink ratios ≥ 4× a bilinear pre-reduce to ~2× the target runs first (see `docs/algorithm.md`, Stage 2a)
 - Fast path: if target dimensions equal input dimensions, returns a `clone()` (no resampling)
 - No clamping applied — Lanczos3 can introduce slight ringing (values just outside `[0, 1]`), and these are preserved intentionally
+- With `params.resize_strategy` set, `resize_strategy::downscale_with_strategy` runs instead; every `ResizeKernel` (Lanczos3, Mitchell, CatmullRom, Gaussian) maps to its `fast_image_resize` filter and takes the same path
 
-**Allocation:** One `Vec<f32>` of size `target_w * target_h * 3`.
+**Allocation:** One `Vec<f32>` of size `target_w * target_h * 3`, plus the ~2×-target intermediate when the staged path runs.
 
 **Design note:** The exact kernel from the original paper is unknown; Lanczos3 is a conservative engineering choice.
 
