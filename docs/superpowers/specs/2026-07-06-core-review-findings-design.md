@@ -180,6 +180,10 @@ before pipeline entry (as CLI and WASM do). Doc-only.
 
 ## #8 — Adaptive resize deduplicates aliased kernels
 
+> **Superseded (#41).** The premise was wrong: `fast_image_resize` has a real
+> `Mitchell` filter. Every kernel now maps 1:1 to a fir filter, so there is no
+> alias and no canonicalization; Mitchell is reported as itself.
+
 **Problem.** `MitchellNetravali` and `CatmullRom` both map to
 `FilterType::CatmullRom`, but are distinct `ResizeKernel` values. The default
 `KernelTable` contains both, so `downscale_adaptive` runs the same resize twice,

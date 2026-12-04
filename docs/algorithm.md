@@ -99,13 +99,15 @@ pixel buffer.  No clamping is applied; the output remains in linear f32.
 
 **Staged shrink:** for shrink ratios >= 4x (max of X and Y axes), a two-stage
 path is used.  A fast bilinear pre-reduce brings the image to approximately 2x
-the target dimensions, then a final Lanczos3 pass produces the output.  This
-follows the same principle as libvips' `gap` parameter: the bilinear pass
-cheaply removes the bulk of the high-frequency energy that would otherwise
-alias through the Lanczos kernel, while the final Lanczos3 pass preserves
-edge sharpness at the target scale.  For ratios below 4x the pre-reduce factor
-(`floor(ratio / 2)`) is 1, so a single Lanczos3 pass is used directly.  The diagnostic field `used_staged_shrink` records
-which path was taken.
+the target dimensions, then a final pass with the selected kernel (Lanczos3 by
+default) produces the output.  This follows the same principle as libvips'
+`gap` parameter: the bilinear pass cheaply removes the bulk of the
+high-frequency energy that would otherwise alias through the final kernel,
+while the final pass preserves edge sharpness at the target scale.  For ratios
+below 4x the pre-reduce factor (`floor(ratio / 2)`) is 1, so a single pass
+with the selected kernel is used directly.  The diagnostic field
+`used_staged_shrink` records which path was taken, on both the default path
+and the resize-strategy path below.
 
 **Note:** The specific resampling kernel used in the original paper is not
 confirmed.  Lanczos3 is used as a high-quality standard choice.
@@ -120,6 +122,12 @@ is called instead.  Two variants are available:
 - **`ResizeStrategy::ContentAdaptive { classification, kernel_table }`** — classifies the
   source image, assigns a kernel per region class, produces one downsample per kernel,
   then blends pixels according to the per-pixel class assignment.
+
+Every kernel maps 1:1 to a `fast_image_resize` filter (`Lanczos3`, `Mitchell`,
+`CatmullRom`, `Gaussian`) and goes through the same path as the default
+downscale: no clamping, and the bilinear pre-reduce at shrink ratios >= 4x.
+At those ratios the selected kernel only runs on the final step from ~2x the
+target, so the differences between kernels are smaller than in a single pass.
 
 Diagnostics are stored in `AutoSharpDiagnostics::resize_strategy_diagnostics`
 (`ResizeStrategyDiagnostics`): which kernels were used and the pixel-count per kernel.

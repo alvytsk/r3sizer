@@ -5,9 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fast_image_resize::FilterType;
+
 use crate::{
     classifier::classify,
-    resize::downscale,
+    resize::downscale_with_filter,
     types::{
         ClassificationParams, ImageSize, KernelTable, ResizeKernel, ResizeStrategy,
         ResizeStrategyDiagnostics,
@@ -15,57 +17,24 @@ use crate::{
     CoreError, LinearRgbImage,
 };
 
-/// Map a [`ResizeKernel`] to the `image` crate's `FilterType`.
-fn to_filter_type(kernel: ResizeKernel) -> image::imageops::FilterType {
+/// Map a [`ResizeKernel`] to its `fast_image_resize` filter (1:1).
+fn to_filter_type(kernel: ResizeKernel) -> FilterType {
     match kernel {
-        ResizeKernel::Lanczos3 => image::imageops::FilterType::Lanczos3,
-        ResizeKernel::MitchellNetravali => image::imageops::FilterType::CatmullRom, // Mitchell not in image crate; CatmullRom is closest cubic B-spline
-        ResizeKernel::CatmullRom => image::imageops::FilterType::CatmullRom,
-        ResizeKernel::Gaussian => image::imageops::FilterType::Gaussian,
+        ResizeKernel::Lanczos3 => FilterType::Lanczos3,
+        ResizeKernel::MitchellNetravali => FilterType::Mitchell,
+        ResizeKernel::CatmullRom => FilterType::CatmullRom,
+        ResizeKernel::Gaussian => FilterType::Gaussian,
     }
 }
 
-/// Collapse kernels that map to the same underlying resize operation.
-///
-/// `MitchellNetravali` currently aliases to the same `image`-crate filter as
-/// `CatmullRom` (see [`to_filter_type`]), so treat them as one operation: this
-/// avoids running the identical resize twice and reports the kernel actually
-/// used.  Lanczos3 stays distinct (it uses the staged `downscale` path).
-fn canonical_kernel(kernel: ResizeKernel) -> ResizeKernel {
-    match kernel {
-        ResizeKernel::MitchellNetravali => ResizeKernel::CatmullRom,
-        other => other,
-    }
-}
-
-/// Downscale using a specific kernel.
+/// Downscale using a specific kernel (staged pre-reduce included, like
+/// [`crate::resize::downscale`]).
 pub fn downscale_with_kernel(
     src: &LinearRgbImage,
     target: ImageSize,
     kernel: ResizeKernel,
 ) -> Result<LinearRgbImage, CoreError> {
-    if target.width == 0 || target.height == 0 {
-        return Err(CoreError::InvalidParams(
-            "target dimensions must be non-zero".into(),
-        ));
-    }
-    if src.width() == target.width && src.height() == target.height {
-        return Ok(src.clone());
-    }
-
-    // For Lanczos3, delegate to existing path for consistency
-    if kernel == ResizeKernel::Lanczos3 {
-        return downscale(src, target);
-    }
-
-    let filter = to_filter_type(kernel);
-    let buf: image::ImageBuffer<image::Rgb<f32>, Vec<f32>> =
-        image::ImageBuffer::from_raw(src.width(), src.height(), src.pixels().to_vec())
-            .expect("buffer length already validated by LinearRgbImage");
-
-    let resized = image::imageops::resize(&buf, target.width, target.height, filter);
-    let (w, h) = resized.dimensions();
-    LinearRgbImage::new(w, h, resized.into_raw())
+    downscale_with_filter(src, target, to_filter_type(kernel)).map(|(img, _)| img)
 }
 
 /// Content-adaptive resize: classify source, downscale with each needed kernel,
@@ -79,8 +48,7 @@ pub fn downscale_adaptive(
     // 1. Classify the source image
     let region_map = classify(src, classification);
 
-    // 2. Determine which distinct resize operations are needed (aliased
-    //    kernels collapse to a single canonical form).
+    // 2. Determine which distinct kernels are needed.
     let all_kernels: Vec<ResizeKernel> = [
         kernel_table.flat,
         kernel_table.textured,
@@ -89,7 +57,6 @@ pub fn downscale_adaptive(
         kernel_table.risky_halo_zone,
     ]
     .into_iter()
-    .map(canonical_kernel)
     .collect::<BTreeSet<_>>()
     .into_iter()
     .collect();
@@ -133,7 +100,7 @@ pub fn downscale_adaptive(
             let sx = ((x as f32 + 0.5) * sw / target.width as f32).min(sw - 1.0) as u32;
             let sy = ((y as f32 + 0.5) * sh / target.height as f32).min(sh - 1.0) as u32;
             let region = region_map.get(sx, sy);
-            let kernel = canonical_kernel(kernel_table.kernel_for(region));
+            let kernel = kernel_table.kernel_for(region);
 
             let src_img = &kernel_results[&kernel];
             let src_data = src_img.pixels();
@@ -182,6 +149,7 @@ pub fn downscale_with_strategy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resize::downscale;
 
     fn gradient_image(w: u32, h: u32) -> LinearRgbImage {
         let mut data = vec![0.0f32; (w * h * 3) as usize];
@@ -287,11 +255,44 @@ mod tests {
         assert_eq!(diag.kernels_used, vec![ResizeKernel::CatmullRom]);
     }
 
+    /// Max excursion outside [0, 1] after resizing a hard 0→1 step edge.
+    fn step_overshoot(src_w: u32, dst_w: u32, kernel: ResizeKernel) -> f32 {
+        let data = (0..src_w * 4)
+            .flat_map(|i| {
+                let v = if i % src_w < src_w / 2 { 0.0 } else { 1.0 };
+                [v, v, v]
+            })
+            .collect();
+        let src = LinearRgbImage::new(src_w, 4, data).unwrap();
+        let target = ImageSize {
+            width: dst_w,
+            height: 4,
+        };
+        let out = downscale_with_kernel(&src, target, kernel).unwrap();
+        out.pixels()
+            .iter()
+            .map(|&v| (v - 1.0).max(-v).max(0.0))
+            .fold(0.0, f32::max)
+    }
+
     #[test]
-    fn adaptive_dedups_mitchell_into_catmullrom() {
-        // Mitchell and CatmullRom alias to the same filter; the table below has
-        // both, but only CatmullRom (their canonical form) + Lanczos3 should be
-        // resized/reported — never MitchellNetravali.
+    fn mitchell_overshoots_less_than_catmullrom_but_not_zero() {
+        // Regression for #41: Mitchell used to be silently served by CatmullRom.
+        // Mitchell (B = C = 1/3) has smaller negative lobes than CatmullRom
+        // (B = 0, C = 1/2) and Gaussian has none, so the step-edge overshoot
+        // pins the actual filter. 64→24 is single-pass; 128→24 is staged.
+        for (src_w, dst_w) in [(64, 24), (128, 24)] {
+            let m = step_overshoot(src_w, dst_w, ResizeKernel::MitchellNetravali);
+            let c = step_overshoot(src_w, dst_w, ResizeKernel::CatmullRom);
+            let g = step_overshoot(src_w, dst_w, ResizeKernel::Gaussian);
+            assert!(m > 0.0, "{src_w}→{dst_w}: Mitchell overshoot {m}");
+            assert!(m < c, "{src_w}→{dst_w}: Mitchell {m} vs CatmullRom {c}");
+            assert_eq!(g, 0.0, "{src_w}→{dst_w}: Gaussian overshoot {g}");
+        }
+    }
+
+    #[test]
+    fn adaptive_reports_mitchell_and_catmullrom_separately() {
         let src = gradient_image(32, 32);
         let target = ImageSize {
             width: 8,
@@ -307,12 +308,14 @@ mod tests {
         let (result, diag) =
             downscale_adaptive(&src, target, &ClassificationParams::default(), &table).unwrap();
         assert_eq!(result.width(), 8);
-        assert!(!diag.kernels_used.contains(&ResizeKernel::MitchellNetravali));
-        assert!(diag.kernels_used.contains(&ResizeKernel::CatmullRom));
-        // No key named "MitchellNetravali" in the per-kernel counts.
-        assert!(!diag
-            .per_kernel_pixel_count
-            .contains_key("MitchellNetravali"));
+        assert_eq!(
+            diag.kernels_used,
+            vec![
+                ResizeKernel::Lanczos3,
+                ResizeKernel::MitchellNetravali,
+                ResizeKernel::CatmullRom
+            ]
+        );
         let total: u32 = diag.per_kernel_pixel_count.values().sum();
         assert_eq!(total, 64);
     }

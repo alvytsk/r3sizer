@@ -1558,7 +1558,7 @@ pub struct IngestDiagnostics {
 
 /// Available resize kernels for downscaling.
 ///
-/// Maps to `image::imageops::FilterType` variants.
+/// Maps 1:1 to `fast_image_resize::FilterType` variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(TS))]
 #[serde(rename_all = "snake_case")]

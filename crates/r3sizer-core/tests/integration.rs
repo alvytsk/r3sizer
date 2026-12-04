@@ -1133,6 +1133,8 @@ fn uniform_resize_strategy_produces_valid_result() {
         };
         let out = process_auto_sharp_downscale(&src, &params).unwrap();
         assert_eq!(out.image.width(), 16);
+        // 4× shrink stages for every kernel; the strategy path used to report false (#54).
+        assert!(out.diagnostics.used_staged_shrink, "{kernel:?}");
         assert_eq!(out.image.height(), 16);
         let diag = out
             .diagnostics
