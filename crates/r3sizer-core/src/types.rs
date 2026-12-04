@@ -326,9 +326,9 @@ impl ProbeConfig {
                         "explicit probe list must have at least 4 values".into(),
                     ));
                 }
-                if v.iter().any(|&s| s <= 0.0) {
+                if v.iter().any(|&s| !(s.is_finite() && s > 0.0)) {
                     return Err(CoreError::InvalidParams(
-                        "explicit probe values must all be positive".into(),
+                        "explicit probe values must all be finite and positive".into(),
                     ));
                 }
                 v.clone()
@@ -340,7 +340,7 @@ impl ProbeConfig {
                 ));
             }
         };
-        values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        values.sort_by(f32::total_cmp);
         // Reject fewer than 4 distinct values (e.g. an Explicit list of
         // duplicates), which would otherwise produce a degenerate fit.
         let distinct = values
@@ -2116,6 +2116,14 @@ mod adaptive_tests {
         assert!(matches!(cfg.resolve(), Err(CoreError::InvalidParams(_))));
         let cfg = ProbeConfig::Explicit(vec![0.5, -0.2, 1.0, 1.5]);
         assert!(matches!(cfg.resolve(), Err(CoreError::InvalidParams(_))));
+    }
+
+    #[test]
+    fn explicit_rejects_non_finite_values() {
+        for bad in [f32::NAN, f32::INFINITY] {
+            let cfg = ProbeConfig::Explicit(vec![0.5, bad, 1.0, 1.5]);
+            assert!(matches!(cfg.resolve(), Err(CoreError::InvalidParams(_))));
+        }
     }
 
     #[test]

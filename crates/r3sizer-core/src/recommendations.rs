@@ -422,13 +422,15 @@ fn rule_switch_to_hybrid(
             .iter()
             .filter(|p| p.metric_value <= diag.target_artifact_ratio)
             .filter_map(|p| p.breakdown.as_ref().map(|b| (p, b.composite_score)))
-            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .filter(|(_, c)| c.is_finite())
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     } else {
         // LeastBadSample: find the one with lowest composite among all.
         probes
             .iter()
             .filter_map(|p| p.breakdown.as_ref().map(|b| (p, b.composite_score)))
-            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .filter(|(_, c)| c.is_finite())
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     };
 
     let (alt_sample, alt_composite) = match best_alternative {
@@ -489,8 +491,8 @@ fn interpolate_from_probes(probes: &[crate::types::ProbeSample], s: f32) -> Opti
     if probes.len() < 2 {
         return None;
     }
-    let mut sorted: Vec<_> = probes.iter().collect();
-    sorted.sort_by(|a, b| a.strength.partial_cmp(&b.strength).unwrap());
+    let mut sorted: Vec<_> = probes.iter().filter(|p| p.strength.is_finite()).collect();
+    sorted.sort_by(|a, b| a.strength.total_cmp(&b.strength));
 
     // Find the interval containing s.
     for window in sorted.windows(2) {
@@ -509,7 +511,11 @@ fn interpolate_from_probes(probes: &[crate::types::ProbeSample], s: f32) -> Opti
 
 /// Widen probe range by ~50% in each direction, adding intermediate points.
 fn widen_probes(probes: &[crate::types::ProbeSample], s_min: f32, s_max: f32) -> Vec<f32> {
-    let mut strengths: Vec<f32> = probes.iter().map(|p| p.strength).collect();
+    let mut strengths: Vec<f32> = probes
+        .iter()
+        .map(|p| p.strength)
+        .filter(|s| s.is_finite())
+        .collect();
 
     let extent = s_max - s_min;
     let low_ext = (extent * 0.5).max(0.02);
@@ -535,7 +541,7 @@ fn widen_probes(probes: &[crate::types::ProbeSample], s_min: f32, s_max: f32) ->
     strengths.push(new_high);
 
     // Sort and dedup.
-    strengths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    strengths.sort_by(f32::total_cmp);
     strengths.dedup_by(|a, b| (*a - *b).abs() < 0.005);
 
     strengths
@@ -1215,5 +1221,69 @@ mod tests {
                 .any(|r| r.kind == RecommendationKind::SwitchToHybrid),
             "should not recommend Hybrid for marginal improvement"
         );
+    }
+
+    // ── NaN tolerance (mirrors solve.rs) ─────────────────────────────
+
+    #[test]
+    fn nan_composite_does_not_panic_and_loses_ranking() {
+        // Both NaN signs: total_cmp alone would rank -NaN smallest.
+        for (mode, nan) in [
+            (SelectionMode::BestSampleWithinBudget, f32::NAN),
+            (SelectionMode::LeastBadSample, -f32::NAN),
+        ] {
+            let mut diag = base_diag();
+            diag.selection_mode = mode;
+            diag.selected_strength = 2.0;
+            diag.selection_policy = SelectionPolicy::GamutOnly;
+            diag.probe_samples = vec![
+                ProbeSample {
+                    strength: 0.5,
+                    artifact_ratio: 0.0004,
+                    metric_value: 0.0004,
+                    breakdown: make_breakdown(0.0004, nan),
+                },
+                ProbeSample {
+                    strength: 1.0,
+                    artifact_ratio: 0.0005,
+                    metric_value: 0.0005,
+                    breakdown: make_breakdown(0.0005, 0.01),
+                },
+                ProbeSample {
+                    strength: 2.0,
+                    artifact_ratio: 0.0008,
+                    metric_value: 0.0008,
+                    breakdown: make_breakdown(0.0008, 0.06),
+                },
+            ];
+
+            let recs = generate_recommendations(&diag, &base_params());
+            let rec = recs
+                .iter()
+                .find(|r| r.kind == RecommendationKind::SwitchToHybrid)
+                .expect("finite s=1.0 should still win over the NaN sample");
+            assert!(rec.reason.contains("1.000"));
+        }
+    }
+
+    #[test]
+    fn nan_strength_does_not_panic_and_is_not_recommended() {
+        let mut diag = base_diag();
+        diag.probe_samples[1].strength = f32::NAN;
+        // Poor fit triggers WidenProbeRange, which sorts every probe strength.
+        diag.fit_quality.as_mut().unwrap().r_squared = 0.5;
+
+        let recs = generate_recommendations(&diag, &base_params());
+        let rec = recs
+            .iter()
+            .find(|r| r.kind == RecommendationKind::WidenProbeRange)
+            .unwrap();
+        match &rec.patch.probe_strengths {
+            Some(ProbeConfig::Explicit(v)) => assert!(v.iter().all(|s| s.is_finite())),
+            other => panic!("expected Explicit probes, got {other:?}"),
+        }
+
+        // interpolate_from_probes sorts by strength too.
+        assert!(interpolate_from_probes(&diag.probe_samples, 0.4).is_some());
     }
 }
