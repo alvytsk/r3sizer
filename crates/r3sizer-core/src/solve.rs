@@ -278,11 +278,7 @@ fn select_best_qualifying<'a>(
             if has_composites {
                 qualifying
                     .iter()
-                    .min_by(|a, b| {
-                        let ca = composite_score_of(a);
-                        let cb = composite_score_of(b);
-                        ca.total_cmp(&cb)
-                    })
+                    .min_by(|a, b| cmp_nan_last(composite_score_of(a), composite_score_of(b)))
                     .copied()
             } else {
                 qualifying
@@ -301,7 +297,7 @@ fn select_least_bad(samples: &[ProbeSample], policy: SelectionPolicy) -> &ProbeS
             // Minimize gamut metric_value (current behavior).
             samples
                 .iter()
-                .min_by(|a, b| a.metric_value.total_cmp(&b.metric_value))
+                .min_by(|a, b| cmp_nan_last(a.metric_value, b.metric_value))
                 .unwrap()
         }
         SelectionPolicy::Hybrid | SelectionPolicy::CompositeOnly => {
@@ -310,20 +306,23 @@ fn select_least_bad(samples: &[ProbeSample], policy: SelectionPolicy) -> &ProbeS
             if has_composites {
                 samples
                     .iter()
-                    .min_by(|a, b| {
-                        let ca = composite_score_of(a);
-                        let cb = composite_score_of(b);
-                        ca.total_cmp(&cb)
-                    })
+                    .min_by(|a, b| cmp_nan_last(composite_score_of(a), composite_score_of(b)))
                     .unwrap()
             } else {
                 samples
                     .iter()
-                    .min_by(|a, b| a.metric_value.total_cmp(&b.metric_value))
+                    .min_by(|a, b| cmp_nan_last(a.metric_value, b.metric_value))
                     .unwrap()
             }
         }
     }
+}
+
+/// Ascending order with every NaN last, whatever its sign. `total_cmp` alone
+/// sorts a negative NaN (what x86 yields for `0/0`) below `-inf`, so a bare
+/// `min_by` would select it.
+fn cmp_nan_last(a: f32, b: f32) -> std::cmp::Ordering {
+    a.is_nan().cmp(&b.is_nan()).then(a.total_cmp(&b))
 }
 
 /// Extract composite score from a sample, falling back to metric_value.
@@ -622,5 +621,30 @@ mod tests {
         ];
         let result = find_sharpness_direct(&samples, 0.001).unwrap();
         assert!(result.selected_strength.is_finite());
+    }
+
+    #[test]
+    fn least_bad_never_selects_a_nan_sample_of_either_sign() {
+        // total_cmp alone sorts -NaN below -inf, so a bare min_by would pick it.
+        for nan in [f32::NAN, -f32::NAN] {
+            let samples: Vec<ProbeSample> = [(0.5, 0.010), (1.0, nan), (2.0, 0.020), (3.0, 0.030)]
+                .into_iter()
+                .map(|(strength, m)| ProbeSample {
+                    strength,
+                    artifact_ratio: m,
+                    metric_value: m,
+                    breakdown: None,
+                })
+                .collect();
+            for policy in [SelectionPolicy::GamutOnly, SelectionPolicy::Hybrid] {
+                let r = find_sharpness_direct_with_policy(&samples, 0.001, policy).unwrap();
+                assert_eq!(
+                    r.selected_strength,
+                    0.5,
+                    "negative NaN: {}, policy={policy:?}",
+                    nan.is_sign_negative()
+                );
+            }
+        }
     }
 }

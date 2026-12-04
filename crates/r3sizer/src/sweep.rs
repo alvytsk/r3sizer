@@ -412,7 +412,7 @@ fn compute_component_stats(values: &[f32]) -> ComponentStats {
         };
     }
     let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    sorted.sort_by(f32::total_cmp);
     let n = sorted.len();
     let mean = sorted.iter().sum::<f32>() / n as f32;
     let median = if n.is_multiple_of(2) {
@@ -461,7 +461,7 @@ fn compute_aggregate(results: &[FileResult], failed: usize) -> AggregateStats {
     }
 
     let mut strengths: Vec<f32> = results.iter().map(|r| r.selected_strength).collect();
-    strengths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    strengths.sort_by(f32::total_cmp);
 
     let mean_strength = strengths.iter().sum::<f32>() / n as f32;
     let median_strength = if n.is_multiple_of(2) {
