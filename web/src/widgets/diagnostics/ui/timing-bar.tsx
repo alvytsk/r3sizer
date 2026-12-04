@@ -14,7 +14,12 @@ const STAGES: StageEntry[] = [
     color: "bg-chart-4/80",
     hint: "Input color-space conversion",
   },
-  { key: "resize_us", label: "Resize", color: "bg-chart-2", hint: "Downscale (Lanczos3 by default)" },
+  {
+    key: "resize_us",
+    label: "Resize",
+    color: "bg-chart-2",
+    hint: "Downscale (Lanczos3 by default)",
+  },
   { key: "contrast_us", label: "Contrast", color: "bg-chart-4", hint: "Percentile stretch (stub)" },
   {
     key: "classification_us",
