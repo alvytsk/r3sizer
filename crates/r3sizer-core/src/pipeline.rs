@@ -508,7 +508,9 @@ pub fn prepare_base(
         if let Some(ref strategy) = params.resize_strategy {
             let (img, diag) =
                 crate::resize_strategy::downscale_with_strategy(&input, target, strategy)?;
-            (img, Some(diag), false)
+            // Every kernel goes through the same staged path as the default.
+            let staged = crate::resize::uses_staged_shrink(input.size(), target);
+            (img, Some(diag), staged)
         } else {
             let (img, staged) = crate::resize::downscale_with_info(&input, target)?;
             (img, None, staged)

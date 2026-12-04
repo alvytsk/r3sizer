@@ -72,8 +72,8 @@ Replace `sharpen::unsharp_mask` once the paper-exact kernel formula is identifie
 The module boundary is clean: change only `sharpen.rs`.
 
 ### Exact downscale kernel
-Replace the `fast_image_resize` Lanczos3 call in `resize.rs`, and the
-`image::imageops::resize` calls in `resize_strategy.rs`, with the confirmed
+Replace the `fast_image_resize` filter calls in `resize.rs` (used by
+`resize_strategy.rs` for every kernel) with the confirmed
 resampling strategy. No other module changes required.
 
 ### Exact artifact metric

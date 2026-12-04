@@ -43,6 +43,28 @@ pub fn downscale_with_info(
     src: &LinearRgbImage,
     target: ImageSize,
 ) -> Result<(LinearRgbImage, bool), CoreError> {
+    downscale_with_filter(src, target, fir::FilterType::Lanczos3)
+}
+
+/// True when a `src` → `target` downscale takes the two-stage path.
+///
+/// Below 4× the pre-reduce factor floors to 1, so the "intermediate" is the
+/// source itself — a full-size no-op pass that cost ~20× the real resize.
+pub(crate) fn uses_staged_shrink(src: ImageSize, target: ImageSize) -> bool {
+    let shrink_x = src.width as f64 / target.width as f64;
+    let shrink_y = src.height as f64 / target.height as f64;
+    shrink_x.max(shrink_y) >= STAGED_SHRINK_THRESHOLD
+        && crate::ingest::compute_intermediate_size(src, target) != src
+}
+
+/// [`downscale_with_info`] with the final-pass filter chosen by the caller.
+/// The staged bilinear pre-reduce, when it engages, is the same for every
+/// filter.
+pub(crate) fn downscale_with_filter(
+    src: &LinearRgbImage,
+    target: ImageSize,
+    filter: fir::FilterType,
+) -> Result<(LinearRgbImage, bool), CoreError> {
     if target.width == 0 || target.height == 0 {
         return Err(CoreError::InvalidParams(
             "target dimensions must be non-zero".into(),
@@ -54,37 +76,28 @@ pub fn downscale_with_info(
         return Ok((src.clone(), false));
     }
 
-    let shrink_x = src.width() as f64 / target.width as f64;
-    let shrink_y = src.height() as f64 / target.height as f64;
-    let max_shrink = shrink_x.max(shrink_y);
-
-    // Below 4× the pre-reduce factor floors to 1, so the "intermediate" is the
-    // source itself — a full-size no-op pass that cost ~20× the real resize.
-    let inter = crate::ingest::compute_intermediate_size(src.size(), target);
-    if max_shrink >= STAGED_SHRINK_THRESHOLD && inter != src.size() {
-        // Two-stage: fast bilinear pre-reduce to ~2× target, then Lanczos3.
-        let pre = fir_resize(
+    let staged = uses_staged_shrink(src.size(), target);
+    let pre;
+    let input = if staged {
+        // Two-stage: fast bilinear pre-reduce to ~2× target first.
+        let inter = crate::ingest::compute_intermediate_size(src.size(), target);
+        pre = fir_resize(
             src,
             inter.width,
             inter.height,
             fir::ResizeAlg::Convolution(fir::FilterType::Bilinear),
         )?;
-        let out = fir_resize(
-            &pre,
-            target.width,
-            target.height,
-            fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3),
-        )?;
-        Ok((out, true))
+        &pre
     } else {
-        let out = fir_resize(
-            src,
-            target.width,
-            target.height,
-            fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3),
-        )?;
-        Ok((out, false))
-    }
+        src
+    };
+    let out = fir_resize(
+        input,
+        target.width,
+        target.height,
+        fir::ResizeAlg::Convolution(filter),
+    )?;
+    Ok((out, staged))
 }
 
 /// Resize a `LinearRgbImage` using `fast_image_resize`.
