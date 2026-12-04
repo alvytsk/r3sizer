@@ -151,16 +151,6 @@ mod tests {
     use super::*;
     use crate::resize::downscale;
 
-    fn checker_image(w: u32, h: u32) -> LinearRgbImage {
-        let data = (0..w * h)
-            .flat_map(|i| {
-                let v = ((i % w + i / w) % 2) as f32;
-                [v, v, v]
-            })
-            .collect();
-        LinearRgbImage::new(w, h, data).unwrap()
-    }
-
     fn gradient_image(w: u32, h: u32) -> LinearRgbImage {
         let mut data = vec![0.0f32; (w * h * 3) as usize];
         for y in 0..h {
@@ -265,17 +255,40 @@ mod tests {
         assert_eq!(diag.kernels_used, vec![ResizeKernel::CatmullRom]);
     }
 
-    #[test]
-    fn mitchell_is_not_catmullrom() {
-        // Regression for #41: Mitchell used to be silently served by CatmullRom.
-        let src = checker_image(32, 32);
+    /// Max excursion outside [0, 1] after resizing a hard 0→1 step edge.
+    fn step_overshoot(src_w: u32, dst_w: u32, kernel: ResizeKernel) -> f32 {
+        let data = (0..src_w * 4)
+            .flat_map(|i| {
+                let v = if i % src_w < src_w / 2 { 0.0 } else { 1.0 };
+                [v, v, v]
+            })
+            .collect();
+        let src = LinearRgbImage::new(src_w, 4, data).unwrap();
         let target = ImageSize {
-            width: 12,
-            height: 12,
+            width: dst_w,
+            height: 4,
         };
-        let m = downscale_with_kernel(&src, target, ResizeKernel::MitchellNetravali).unwrap();
-        let c = downscale_with_kernel(&src, target, ResizeKernel::CatmullRom).unwrap();
-        assert_ne!(m.pixels(), c.pixels());
+        let out = downscale_with_kernel(&src, target, kernel).unwrap();
+        out.pixels()
+            .iter()
+            .map(|&v| (v - 1.0).max(-v).max(0.0))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn mitchell_overshoots_less_than_catmullrom_but_not_zero() {
+        // Regression for #41: Mitchell used to be silently served by CatmullRom.
+        // Mitchell (B = C = 1/3) has smaller negative lobes than CatmullRom
+        // (B = 0, C = 1/2) and Gaussian has none, so the step-edge overshoot
+        // pins the actual filter. 64→24 is single-pass; 128→24 is staged.
+        for (src_w, dst_w) in [(64, 24), (128, 24)] {
+            let m = step_overshoot(src_w, dst_w, ResizeKernel::MitchellNetravali);
+            let c = step_overshoot(src_w, dst_w, ResizeKernel::CatmullRom);
+            let g = step_overshoot(src_w, dst_w, ResizeKernel::Gaussian);
+            assert!(m > 0.0, "{src_w}→{dst_w}: Mitchell overshoot {m}");
+            assert!(m < c, "{src_w}→{dst_w}: Mitchell {m} vs CatmullRom {c}");
+            assert_eq!(g, 0.0, "{src_w}→{dst_w}: Gaussian overshoot {g}");
+        }
     }
 
     #[test]
