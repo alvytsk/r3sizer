@@ -85,6 +85,7 @@ fn reason_name(reason: r3sizer_io::MetadataIssueReason) -> &'static str {
         Unverified => "unverified",
         LimitExceeded => "limit_exceeded",
         MergeFailed => "merge_failed",
+        RemovedByRequest => "removed_by_request",
     }
 }
 

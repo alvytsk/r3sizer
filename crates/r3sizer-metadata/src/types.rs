@@ -44,6 +44,8 @@ pub enum MetadataIssueReason {
     LimitExceeded,
     /// Merge operation failed
     MergeFailed,
+    /// Removed because the caller asked for it (see `strip_ai`)
+    RemovedByRequest,
 }
 
 /// A single issue encountered during metadata processing.

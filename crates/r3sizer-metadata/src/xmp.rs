@@ -52,6 +52,8 @@ const EXIF_NS: &[u8] = b"http://ns.adobe.com/exif/1.0/";
 const XMP_NS: &[u8] = b"http://ns.adobe.com/xap/1.0/";
 const XMP_NOTE_NS: &[u8] = b"http://ns.adobe.com/xmp/note/";
 const PHOTOSHOP_NS: &[u8] = b"http://ns.adobe.com/photoshop/1.0/";
+const IPTC_EXT_NS: &[u8] = b"http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
+const DCTERMS_NS: &[u8] = b"http://purl.org/dc/terms/";
 
 /// (namespace, local name) -- the identity of one managed/removed property,
 /// independent of whatever prefix alias the packet used for it.
@@ -99,10 +101,9 @@ enum TagKind {
 /// the digest anyway would only discard metadata a downstream editor could
 /// still use correctly, for no reason tied to what this task changes.
 ///
-/// This holds only as long as nothing in this crate rewrites IPTC IIM
-/// bytes. If a future task starts editing `Payload::Iptc`, this reasoning
-/// no longer holds and `photoshop:LegacyIPTCDigest` should be added to the
-/// remove list below at that point (see
+/// The one place that does rewrite IPTC IIM bytes is the opt-in `strip_ai`
+/// pass, which runs before correction and drops the digest itself when it
+/// edited them (see [`strip_ai`]). `correct` still never does (see
 /// `legacy_iptc_digest_is_preserved_since_iptc_bytes_are_never_edited` for
 /// the regression test guarding this).
 fn classify(ns: &[u8], local: &[u8]) -> Option<TagKind> {
@@ -702,6 +703,184 @@ fn rewrite(
     }
 
     Ok(writer.into_inner())
+}
+
+/// Whether the property (`ns`, `local`) is a known AI marker given one of
+/// its values. Fields that also carry non-AI information (source type,
+/// credit, provenance link) only match on specific values.
+fn is_ai_marker(ns: &[u8], local: &[u8], value: &str) -> bool {
+    let value = value.trim();
+    match (ns, local) {
+        (IPTC_EXT_NS, b"DigitalSourceType") => matches!(
+            value.rsplit('/').next(),
+            Some(
+                "trainedAlgorithmicMedia"
+                    | "compositeWithTrainedAlgorithmicMedia"
+                    | "compositeSynthetic"
+            )
+        ),
+        (
+            IPTC_EXT_NS,
+            b"AISystemUsed"
+            | b"AISystemVersionUsed"
+            | b"AIPromptInformation"
+            | b"AIPromptWriterName",
+        ) => true,
+        (PHOTOSHOP_NS, b"Credit") => value == crate::ai::GOOGLE_CREDIT,
+        // Points at an embedded C2PA manifest, which is never carried over.
+        (DCTERMS_NS, b"provenance") => value.starts_with("self#jumbf"),
+        _ => false,
+    }
+}
+
+/// Every value found in the subtree of the element opened at `events[start]`
+/// (its concatenated text, then each attribute value, which covers
+/// `rdf:resource`), plus the index of the event that closes it.
+fn subtree_values(
+    events: &[(Event<'static>, TagKey)],
+    start: usize,
+) -> Result<(Vec<String>, usize), MetadataIssue> {
+    let malformed = |field| fatal(MetadataIssueReason::Malformed, field);
+    let mut text = String::new();
+    let mut values = Vec::new();
+    let mut depth = 0usize;
+    let mut end = start;
+    for (i, (ev, _)) in events.iter().enumerate().skip(start) {
+        end = i;
+        match ev {
+            Event::Start(e) | Event::Empty(e) => {
+                for attr in e.attributes() {
+                    let attr = attr.map_err(|_| malformed("attribute"))?;
+                    let value = attr.unescape_value().map_err(|_| malformed("entity"))?;
+                    values.push(value.into_owned());
+                }
+                if matches!(ev, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Text(t) => text.push_str(&t.decode().map_err(|_| malformed("text"))?),
+            Event::CData(t) => text.push_str(&t.decode().map_err(|_| malformed("text"))?),
+            Event::GeneralRef(r) => {
+                let name = r.decode().map_err(|_| malformed("entity"))?;
+                let unescaped = quick_xml::escape::unescape(&format!("&{name};"))
+                    .map_err(|_| malformed("entity"))?
+                    .into_owned();
+                text.push_str(&unescaped);
+            }
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+    }
+    values.insert(0, text);
+    Ok((values, end))
+}
+
+/// Remove every known AI marker from `raw`, wherever it occurs and in
+/// whichever RDF form (attribute, element text, `rdf:resource`).
+///
+/// `iptc_edited` says the IPTC block was rewritten too, which makes
+/// `photoshop:LegacyIPTCDigest` stale. Returns `None` for a packet
+/// [`correct`] would refuse as well: one that can't be read can't be
+/// proven free of markers.
+pub(crate) fn strip_ai(
+    raw: &[u8],
+    limits: &MetadataLimits,
+    iptc_edited: bool,
+) -> (Option<Vec<u8>>, Vec<MetadataIssue>) {
+    match try_strip_ai(raw, limits, iptc_edited) {
+        Ok((bytes, issues)) => (Some(bytes), issues),
+        Err(iss) => (None, vec![iss]),
+    }
+}
+
+fn try_strip_ai(
+    raw: &[u8],
+    limits: &MetadataLimits,
+    iptc_edited: bool,
+) -> Result<(Vec<u8>, Vec<MetadataIssue>), MetadataIssue> {
+    let malformed = |field| fatal(MetadataIssueReason::Malformed, field);
+    if raw.len() > limits.max_payload_bytes {
+        return Err(fatal(
+            MetadataIssueReason::LimitExceeded,
+            "max_payload_bytes",
+        ));
+    }
+    let text = std::str::from_utf8(raw).map_err(|_| malformed("utf8"))?;
+    parse(text, limits)?; // same well-formedness and limit checks as `correct`
+
+    let mut issues = Vec::new();
+    let mut marker = |ns: &[u8], local: &[u8], value: &str| {
+        let reason = if is_ai_marker(ns, local, value) {
+            MetadataIssueReason::RemovedByRequest
+        } else if iptc_edited && (ns, local) == (PHOTOSHOP_NS, b"LegacyIPTCDigest") {
+            MetadataIssueReason::RemovedStale
+        } else {
+            return false;
+        };
+        let field = String::from_utf8_lossy(local);
+        issues.push(issue(MetadataCategory::Xmp, reason, &field));
+        true
+    };
+
+    // First pass: drop attribute-form markers and resolve element names
+    // while the reader still has the namespace scope.
+    let mut reader = NsReader::from_str(text);
+    let mut events: Vec<(Event<'static>, TagKey)> = Vec::new();
+    loop {
+        let ev = reader.read_event().map_err(|_| malformed("xml"))?;
+        let (ev, key) = match ev {
+            Event::Eof => break,
+            Event::Start(ref start) | Event::Empty(ref start) => {
+                let key = resolve_owned(&reader, start.name(), false);
+                let mut kept = start.to_owned();
+                kept.clear_attributes();
+                for attr in start.attributes() {
+                    let attr = attr.map_err(|_| malformed("attribute"))?;
+                    let value = attr.unescape_value().map_err(|_| malformed("entity"))?;
+                    let (ns, local) = resolve_owned(&reader, attr.key, true);
+                    if !marker(&ns, &local, &value) {
+                        kept.push_attribute(attr);
+                    }
+                }
+                let kept = kept.into_owned();
+                if matches!(ev, Event::Start(_)) {
+                    (Event::Start(kept), key)
+                } else {
+                    (Event::Empty(kept), key)
+                }
+            }
+            other => (other.into_owned(), TagKey::default()),
+        };
+        events.push((ev, key));
+    }
+
+    // Second pass: copy everything except element-form markers.
+    let mut writer = Writer::new(Vec::new());
+    let mut i = 0;
+    while i < events.len() {
+        let (ev, (ns, local)) = &events[i];
+        // Only these namespaces hold markers; checking first keeps the
+        // subtree scan off the containers that wrap the whole packet.
+        if [IPTC_EXT_NS, PHOTOSHOP_NS, DCTERMS_NS].contains(&ns.as_slice()) {
+            let (values, end) = subtree_values(&events, i)?;
+            if values.iter().any(|v| marker(ns, local, v)) {
+                i = end + 1;
+                continue;
+            }
+        }
+        writer
+            .write_event(ev.borrow())
+            .map_err(|_| malformed("write"))?;
+        i += 1;
+    }
+
+    if issues.is_empty() {
+        return Ok((raw.to_vec(), issues));
+    }
+    Ok((writer.into_inner(), issues))
 }
 
 #[cfg(test)]

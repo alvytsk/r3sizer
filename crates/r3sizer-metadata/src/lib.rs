@@ -4,6 +4,7 @@
 //! image metadata through resize and sharpen operations. Format-specific extraction
 //! and merging are implemented by adapter tasks.
 
+mod ai;
 mod bundle;
 mod containers;
 mod exif;
@@ -13,6 +14,7 @@ mod policy;
 mod types;
 mod xmp;
 
+pub use ai::strip_ai;
 pub use bundle::{MetadataBundle, SourceColor};
 pub use exif::correct;
 pub use limits::MetadataLimits;
