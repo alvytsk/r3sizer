@@ -113,6 +113,11 @@ pub struct PipelineArgs {
     /// Default: 16 384 px.
     #[arg(long, value_name = "PX", default_value_t = 16_384u32)]
     pub max_dimension: u32,
+
+    /// Remove known AI markers (IPTC/XMP labels, generator prompts) from the
+    /// output metadata.
+    #[arg(long)]
+    pub strip_ai_metadata: bool,
 }
 
 // ---------------------------------------------------------------------------

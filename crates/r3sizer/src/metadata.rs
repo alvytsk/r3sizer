@@ -9,7 +9,8 @@ use r3sizer_io::MetadataReport;
 /// `report`, in first-seen order.
 ///
 /// Format: `warning: <output path>: metadata <category>/<reason> (<field>)`,
-/// with the parenthesized field omitted when absent. Control characters in
+/// with the parenthesized field omitted when absent; removals requested via
+/// `--strip-ai-metadata` start with `note:` instead. Control characters in
 /// the path and field text are escaped so each issue stays on one line.
 /// Never writes tag *values* -- only the category/reason/field identifiers
 /// already present on `MetadataIssue`.
@@ -27,17 +28,22 @@ pub fn write_metadata_warnings(
         }
         seen.push(key);
 
+        // A removal the user asked for is a confirmation, not a loss.
+        let level = match issue.reason {
+            r3sizer_io::MetadataIssueReason::RemovedByRequest => "note",
+            _ => "warning",
+        };
         let category = category_name(issue.category);
         let reason = reason_name(issue.reason);
         match &issue.field {
             Some(field) => writeln!(
                 writer,
-                "warning: {display_path}: metadata {category}/{reason} ({})",
+                "{level}: {display_path}: metadata {category}/{reason} ({})",
                 escape_control_chars(field)
             )?,
             None => writeln!(
                 writer,
-                "warning: {display_path}: metadata {category}/{reason}"
+                "{level}: {display_path}: metadata {category}/{reason}"
             )?,
         }
     }
@@ -136,6 +142,22 @@ mod tests {
         assert_eq!(
             out,
             "warning: /tmp/out.png: metadata maker_note/unverified (maker_note)\n"
+        );
+    }
+
+    #[test]
+    fn requested_removals_are_notes() {
+        let report = MetadataReport {
+            issues: vec![MetadataIssue {
+                category: MetadataCategory::Xmp,
+                reason: MetadataIssueReason::RemovedByRequest,
+                field: Some("DigitalSourceType".to_string()),
+            }],
+        };
+        let out = write_to_string(Path::new("/tmp/out.png"), &report);
+        assert_eq!(
+            out,
+            "note: /tmp/out.png: metadata xmp/removed_by_request (DigitalSourceType)\n"
         );
     }
 

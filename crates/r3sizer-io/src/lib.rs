@@ -17,7 +17,7 @@ pub use save::save_from_linear;
 // Re-exported so downstream crates (e.g. the CLI) can consume metadata
 // reports/limits without adding `r3sizer-metadata` as their own dependency.
 pub use r3sizer_metadata::{
-    MetadataCategory, MetadataIssue, MetadataIssueReason, MetadataLimits, MetadataReport,
+    strip_ai, MetadataCategory, MetadataIssue, MetadataIssueReason, MetadataLimits, MetadataReport,
 };
 
 #[derive(Debug, thiserror::Error)]

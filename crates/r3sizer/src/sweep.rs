@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use r3sizer_core::SelectionMode;
 use r3sizer_io::{
-    load_as_linear_with_limits, load_with_metadata, save_with_metadata, DecodeLimits,
+    load_as_linear_with_limits, load_with_metadata, save_with_metadata, strip_ai, DecodeLimits,
     MetadataLimits,
 };
 
@@ -269,10 +269,12 @@ fn process_one(
     // actually be written); no-output sweeps stay on the cheaper
     // pixel-only path.
     let loaded = if args.out_dir.is_some() {
-        LoadedInput::WithMetadata(
-            load_with_metadata(input_path, &limits, &metadata_limits)
-                .with_context(|| format!("failed to load: {}", input_path.display()))?,
-        )
+        let mut source = load_with_metadata(input_path, &limits, &metadata_limits)
+            .with_context(|| format!("failed to load: {}", input_path.display()))?;
+        if args.pipeline.strip_ai_metadata {
+            source.metadata = strip_ai(&source.metadata, &metadata_limits);
+        }
+        LoadedInput::WithMetadata(source)
     } else {
         LoadedInput::PixelOnly(
             load_as_linear_with_limits(input_path, &limits)

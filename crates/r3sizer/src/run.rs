@@ -2,7 +2,7 @@
 use anyhow::{bail, Context, Result};
 
 use r3sizer_core::{AutoSharpParams, ClampPolicy, FitStrategy, MetricWeights, ProbeConfig};
-use r3sizer_io::{load_with_metadata, save_with_metadata, DecodeLimits, MetadataLimits};
+use r3sizer_io::{load_with_metadata, save_with_metadata, strip_ai, DecodeLimits, MetadataLimits};
 
 use crate::{
     args::{OutputFormat, PipelineArgs, ProcessArgs},
@@ -95,8 +95,11 @@ pub fn run(args: &ProcessArgs) -> Result<()> {
         max_dimension: args.pipeline.max_dimension,
     };
     let metadata_limits = MetadataLimits::default();
-    let loaded = load_with_metadata(&args.input, &limits, &metadata_limits)
+    let mut loaded = load_with_metadata(&args.input, &limits, &metadata_limits)
         .with_context(|| format!("failed to load input file: {}", args.input.display()))?;
+    if args.pipeline.strip_ai_metadata {
+        loaded.metadata = strip_ai(&loaded.metadata, &metadata_limits);
+    }
 
     // --- Resolve target dimensions ---
     let (target_width, target_height) =
