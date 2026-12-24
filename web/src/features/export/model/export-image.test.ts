@@ -55,6 +55,7 @@ function snapshot(overrides: Partial<ExportSnapshot> = {}): ExportSnapshot {
     height: 1,
     format: "png",
     quality: 90,
+    stripAi: false,
     ...overrides,
   };
 }
@@ -192,4 +193,16 @@ it("reports color as unverified when getContextAttributes is unavailable", async
   await exportImage(snapshot());
   const facts = vi.mocked(preserveEncodedMetadata).mock.calls[0][2];
   expect(facts.color).toBe("unverified");
+});
+
+it("passes the AI metadata choice to the metadata merge", async () => {
+  stubImageData();
+  stubContext();
+  stubToBlob("image/png");
+  vi.mocked(preserveEncodedMetadata).mockResolvedValue({
+    blob: new Blob(["x"], { type: "image/png" }),
+    report: { issues: [] },
+  });
+  await exportImage(snapshot({ stripAi: true }));
+  expect(vi.mocked(preserveEncodedMetadata).mock.calls[0][3]).toBe(true);
 });

@@ -65,9 +65,28 @@ export function MetadataMessage({ state }: { state: ExportMessageState | null })
     );
   }
 
-  const issues = dedupeIssues(state.report.issues);
-  if (issues.length === 0) return null;
+  const all = dedupeIssues(state.report.issues);
+  // Requested removals are a confirmation, not a loss: list them separately.
+  const issues = all.filter((issue) => issue.reason !== "removed_by_request");
+  const requested = all.filter((issue) => issue.reason === "removed_by_request");
+  if (all.length === 0) return null;
 
+  return (
+    <>
+      {requested.length > 0 && (
+        <p role="status" aria-live="polite" className="text-[11px] font-mono text-muted-foreground">
+          {t("download.aiMetadataRemoved", {
+            fields: requested.map((issue) => issue.field).join(", "),
+          })}
+        </p>
+      )}
+      {issues.length > 0 && <LossWarning issues={issues} />}
+    </>
+  );
+}
+
+function LossWarning({ issues }: { issues: MetadataIssue[] }) {
+  const { t } = useTranslation();
   return (
     <div
       role="status"

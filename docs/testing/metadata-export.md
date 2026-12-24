@@ -155,6 +155,21 @@ re-opened with Pillow and ImageMagick's `identify`:
 - **No metadata / malformed metadata / unsupported source metadata**:
   covered above as part of the round-trip table.
 
+### AI metadata removal (Chrome, 2026-12-24)
+
+A 1200×800 JPEG with an injected XMP packet (`DigitalSourceType` =
+`compositeWithTrainedAlgorithmicMedia`, `photoshop:Credit` = `Made with Google
+AI`, `dc:rights` = `KEEPRIGHTS`) was processed and exported twice from the
+production build, reading the exported blob's bytes each time:
+
+- "Remove AI metadata" off (the default): all three values present.
+- On: both AI values absent, `KEEPRIGHTS` present, and the status line read
+  `AI metadata removed: DigitalSourceType, Credit`.
+- No horizontal overflow at 390 px; the checkbox and status line wrap under
+  the save button.
+
+The source was synthetic. No photo actually labelled by a platform was tested.
+
 ### Not verified in this environment
 
 - **Live worker-crash simulation**: attempted via `Target.setDiscoverTargets`

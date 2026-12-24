@@ -14,6 +14,7 @@ type OrientationDims = { width: number; height: number };
 type PersistedPrefs = {
   exportFormat: string;
   exportQuality: number;
+  stripAiMetadata: boolean;
   landscape: OrientationDims;
   portrait: OrientationDims;
 };

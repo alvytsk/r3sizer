@@ -115,6 +115,7 @@ afterEach(() => {
   useOutputStore.getState().clearOutput();
   useExportPrefsStore.getState().setExportFormat("jpeg");
   useExportPrefsStore.getState().setExportQuality(90);
+  useExportPrefsStore.getState().setStripAiMetadata(false);
   vi.restoreAllMocks();
   vi.mocked(preserveEncodedMetadata).mockReset();
 });
@@ -350,4 +351,34 @@ it("discards a stale export when the button is unmounted mid-export (toolbar cle
   for (const call of errorSpy.mock.calls) {
     expect(call.join(" ")).not.toMatch(/unmounted component/i);
   }
+});
+
+it("removes AI metadata only after the checkbox is ticked", async () => {
+  stubCanvas();
+  vi.mocked(preserveEncodedMetadata).mockImplementation(async (_source, blob) => ({
+    blob,
+    report: { issues: [] },
+  }));
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  setOutput({});
+  const el = renderButton();
+  const checkbox = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(checkbox.checked).toBe(false);
+  expect(checkbox.closest("label")?.textContent).toBe("Remove AI metadata");
+
+  const save = async () => {
+    await act(async () => {
+      saveButton(el).click();
+      await flush();
+    });
+  };
+  await save();
+  act(() => checkbox.click());
+  await save();
+
+  expect(vi.mocked(preserveEncodedMetadata).mock.calls.map((c) => c[3])).toEqual([false, true]);
+  expect(useExportPrefsStore.getState().stripAiMetadata).toBe(true);
+  expect(JSON.parse(localStorage.getItem("r3sizer-prefs")!).stripAiMetadata).toBe(true);
 });

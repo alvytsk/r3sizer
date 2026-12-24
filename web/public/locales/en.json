@@ -148,6 +148,9 @@
     "std": "Std",
     "low": "Low",
     "preparing": "Preparing download\u2026",
+    "stripAiMetadata": "Remove AI metadata",
+    "stripAiMetadataHint": "Removes known AI labels and prompts from the file. Does not affect watermarks in the pixels.",
+    "aiMetadataRemoved": "AI metadata removed: {{fields}}",
     "metadataPartial": "Download prepared. Some original metadata could not be retained.",
     "metadataIssue": "{{category}}: {{reason}}",
     "metadataIssueField": "{{category}} ({{field}}): {{reason}}",
@@ -169,7 +172,8 @@
       "removed_stale": "Removed because it no longer matches the image",
       "unverified": "Preservation could not be verified",
       "limit_exceeded": "Metadata size limit exceeded",
-      "merge_failed": "Metadata could not be added"
+      "merge_failed": "Metadata could not be added",
+      "removed_by_request": "Removed at your request"
     }
   },
   "status": {

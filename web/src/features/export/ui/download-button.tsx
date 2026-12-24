@@ -15,6 +15,8 @@ export function DownloadButton() {
   const outputSourceFile = useOutputStore((s) => s.outputSourceFile);
   const format = useExportPrefsStore((s) => s.exportFormat);
   const quality = useExportPrefsStore((s) => s.exportQuality);
+  const stripAi = useExportPrefsStore((s) => s.stripAiMetadata);
+  const setStripAi = useExportPrefsStore((s) => s.setStripAiMetadata);
   const setFormat = useExportPrefsStore((s) => s.setExportFormat);
   const setQuality = useExportPrefsStore((s) => s.setExportQuality);
 
@@ -73,6 +75,7 @@ export function DownloadButton() {
       height: outputHeight,
       format,
       quality,
+      stripAi,
     };
 
     // Independent of this component's lifetime: even if the button has
@@ -108,7 +111,7 @@ export function DownloadButton() {
         pendingRef.current = false;
         setPending(false);
       });
-  }, [outputRgbaData, outputSourceFile, outputWidth, outputHeight, format, quality]);
+  }, [outputRgbaData, outputSourceFile, outputWidth, outputHeight, format, quality, stripAi]);
 
   if (!outputRgbaData) return null;
 
@@ -181,6 +184,18 @@ export function DownloadButton() {
           <span className="hidden lg:inline">{t("download.save")}</span>
         </Button>
       </div>
+      <label
+        className="flex items-center gap-1.5 text-[11px] font-mono text-muted-foreground cursor-pointer"
+        title={t("download.stripAiMetadataHint")}
+      >
+        <input
+          type="checkbox"
+          className="accent-primary"
+          checked={stripAi}
+          onChange={(e) => setStripAi(e.target.checked)}
+        />
+        {t("download.stripAiMetadata")}
+      </label>
       <MetadataMessage state={message} />
     </div>
   );

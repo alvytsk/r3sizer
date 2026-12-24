@@ -10,6 +10,7 @@ export interface ExportSnapshot {
   height: number;
   format: ExportFormat;
   quality: number;
+  stripAi: boolean;
 }
 
 export interface ExportResult {
@@ -62,12 +63,12 @@ export async function exportImage(snapshot: ExportSnapshot): Promise<ExportResul
   if (encoded.type !== mime) throw new Error("Image encoding failed");
 
   const color = ctx.getContextAttributes?.().colorSpace === "srgb" ? "srgb" : "unverified";
-  const { blob, report } = await preserveEncodedMetadata(snapshot.sourceFile, encoded, {
-    width: snapshot.width,
-    height: snapshot.height,
-    orientation: "normalize",
-    color,
-  });
+  const { blob, report } = await preserveEncodedMetadata(
+    snapshot.sourceFile,
+    encoded,
+    { width: snapshot.width, height: snapshot.height, orientation: "normalize", color },
+    snapshot.stripAi,
+  );
 
   const stem = snapshot.sourceFile.name.replace(/\.[^.]+$/, "");
   const filename = `${stem}-${snapshot.width}x${snapshot.height}.${FORMAT_EXT[snapshot.format]}`;
