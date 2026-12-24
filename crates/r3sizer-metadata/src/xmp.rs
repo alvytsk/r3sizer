@@ -36,6 +36,7 @@
 
 use std::collections::HashMap;
 
+use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesRef, BytesStart, BytesText, Event};
 use quick_xml::name::{QName, ResolveResult};
 use quick_xml::reader::NsReader;
@@ -569,6 +570,17 @@ fn decide(
     (decisions, issues)
 }
 
+/// Copy `attr` onto `start` with its value still valid: quick-xml always
+/// writes double quotes without escaping, so a value that was single-quoted
+/// in the source may hold a bare `"` that would end it early.
+fn push_attribute(start: &mut BytesStart, mut attr: Attribute) {
+    if attr.value.contains(&b'"') {
+        let escaped = attr.value.split(|&b| b == b'"').collect::<Vec<_>>();
+        attr.value = escaped.join(&b"&quot;"[..]).into();
+    }
+    start.push_attribute(attr);
+}
+
 enum OpenAction {
     Skip,
     InjectValue(BytesStart<'static>, String),
@@ -612,7 +624,7 @@ fn open_action(
                 }
             }
         } else {
-            new_start.push_attribute(attr);
+            push_attribute(&mut new_start, attr);
         }
     }
     OpenAction::Normal(new_start)
@@ -711,14 +723,13 @@ fn rewrite(
 fn is_ai_marker(ns: &[u8], local: &[u8], value: &str) -> bool {
     let value = value.trim();
     match (ns, local) {
-        (IPTC_EXT_NS, b"DigitalSourceType") => matches!(
-            value.rsplit('/').next(),
-            Some(
-                "trainedAlgorithmicMedia"
-                    | "compositeWithTrainedAlgorithmicMedia"
-                    | "compositeSynthetic"
-            )
-        ),
+        (IPTC_EXT_NS, b"DigitalSourceType") => [
+            "trainedAlgorithmicMedia",
+            "compositeWithTrainedAlgorithmicMedia",
+            "compositeSynthetic",
+        ]
+        .iter()
+        .any(|code| value.ends_with(code)),
         (
             IPTC_EXT_NS,
             b"AISystemUsed"
@@ -733,9 +744,25 @@ fn is_ai_marker(ns: &[u8], local: &[u8], value: &str) -> bool {
     }
 }
 
+/// Whether (`ns`, `local`) is a property [`is_ai_marker`] may match.
+fn is_marker_property(ns: &[u8], local: &[u8]) -> bool {
+    matches!(
+        (ns, local),
+        (
+            IPTC_EXT_NS,
+            b"DigitalSourceType"
+                | b"AISystemUsed"
+                | b"AISystemVersionUsed"
+                | b"AIPromptInformation"
+                | b"AIPromptWriterName"
+        ) | (PHOTOSHOP_NS, b"Credit" | b"LegacyIPTCDigest")
+            | (DCTERMS_NS, b"provenance")
+    )
+}
+
 /// Every value found in the subtree of the element opened at `events[start]`
-/// (its concatenated text, then each attribute value, which covers
-/// `rdf:resource`), plus the index of the event that closes it.
+/// (each run of text between tags, and each attribute value, which covers
+/// `rdf:resource`), plus the index of the event that closes it. Never empty.
 fn subtree_values(
     events: &[(Event<'static>, TagKey)],
     start: usize,
@@ -749,7 +776,10 @@ fn subtree_values(
         end = i;
         match ev {
             Event::Start(e) | Event::Empty(e) => {
-                for attr in e.attributes() {
+                values.push(std::mem::take(&mut text));
+                // Duplicates were already rejected by `parse`; checking
+                // again is quadratic in the attribute count.
+                for attr in e.attributes().with_checks(false) {
                     let attr = attr.map_err(|_| malformed("attribute"))?;
                     let value = attr.unescape_value().map_err(|_| malformed("entity"))?;
                     values.push(value.into_owned());
@@ -758,7 +788,10 @@ fn subtree_values(
                     depth += 1;
                 }
             }
-            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::End(_) => {
+                values.push(std::mem::take(&mut text));
+                depth = depth.saturating_sub(1);
+            }
             Event::Text(t) => text.push_str(&t.decode().map_err(|_| malformed("text"))?),
             Event::CData(t) => text.push_str(&t.decode().map_err(|_| malformed("text"))?),
             Event::GeneralRef(r) => {
@@ -774,7 +807,6 @@ fn subtree_values(
             break;
         }
     }
-    values.insert(0, text);
     Ok((values, end))
 }
 
@@ -813,16 +845,16 @@ fn try_strip_ai(
 
     let mut issues = Vec::new();
     let mut marker = |ns: &[u8], local: &[u8], value: &str| {
-        let reason = if is_ai_marker(ns, local, value) {
-            MetadataIssueReason::RemovedByRequest
-        } else if iptc_edited && (ns, local) == (PHOTOSHOP_NS, b"LegacyIPTCDigest") {
-            MetadataIssueReason::RemovedStale
-        } else {
-            return false;
-        };
-        let field = String::from_utf8_lossy(local);
-        issues.push(issue(MetadataCategory::Xmp, reason, &field));
-        true
+        let stale_digest = iptc_edited && (ns, local) == (PHOTOSHOP_NS, b"LegacyIPTCDigest");
+        let matched = stale_digest || is_ai_marker(ns, local, value);
+        if matched {
+            issues.push(issue(
+                MetadataCategory::Xmp,
+                MetadataIssueReason::RemovedByRequest,
+                &String::from_utf8_lossy(local),
+            ));
+        }
+        matched
     };
 
     // First pass: drop attribute-form markers and resolve element names
@@ -837,12 +869,12 @@ fn try_strip_ai(
                 let key = resolve_owned(&reader, start.name(), false);
                 let mut kept = start.to_owned();
                 kept.clear_attributes();
-                for attr in start.attributes() {
+                for attr in start.attributes().with_checks(false) {
                     let attr = attr.map_err(|_| malformed("attribute"))?;
                     let value = attr.unescape_value().map_err(|_| malformed("entity"))?;
                     let (ns, local) = resolve_owned(&reader, attr.key, true);
                     if !marker(&ns, &local, &value) {
-                        kept.push_attribute(attr);
+                        push_attribute(&mut kept, attr);
                     }
                 }
                 let kept = kept.into_owned();
@@ -862,9 +894,7 @@ fn try_strip_ai(
     let mut i = 0;
     while i < events.len() {
         let (ev, (ns, local)) = &events[i];
-        // Only these namespaces hold markers; checking first keeps the
-        // subtree scan off the containers that wrap the whole packet.
-        if [IPTC_EXT_NS, PHOTOSHOP_NS, DCTERMS_NS].contains(&ns.as_slice()) {
+        if is_marker_property(ns, local) {
             let (values, end) = subtree_values(&events, i)?;
             if values.iter().any(|v| marker(ns, local, v)) {
                 i = end + 1;

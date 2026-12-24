@@ -190,6 +190,7 @@ fn google_credit_is_removed_from_iptc_and_digest_goes_with_it() {
     assert!(!out.contains("ABC123"));
     assert!(out.contains("KEEPIPTC"));
     assert!(removed(&report, MetadataCategory::Iptc, "2:110"));
+    assert!(removed(&report, MetadataCategory::Xmp, "LegacyIPTCDigest"));
 }
 
 #[test]
@@ -262,6 +263,7 @@ fn png_generator_text_is_removed() {
         ("Dream", "x"),
         ("sd-metadata", "x"),
         ("invokeai_metadata", "x"),
+        ("invokeai_graph", "x"),
     ] {
         for chunk in text_chunks(keyword, text) {
             let out = export(&png(chunk), PLAIN_PNG, true);
@@ -404,4 +406,120 @@ fn webp_source_markers_are_removed() {
     let out = export(&source, PLAIN_WEBP, true);
     assert!(!contains(&out.bytes, b"trainedAlgorithmicMedia"));
     assert!(contains(&out.bytes, b"KEEP"));
+}
+
+/// ImageMagick's hex text form of a profile: `\\nname\\n   length\\nhex...`.
+fn raw_profile(name: &str, data: &[u8]) -> String {
+    let hex: Vec<String> = data.iter().map(|b| format!("{b:02x}")).collect();
+    let lines: Vec<String> = hex.chunks(36).map(|l| l.concat()).collect();
+    format!("\n{name}\n{:8}\n{}\n", data.len(), lines.join("\n"))
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn ai_markers_in_imagemagick_raw_xmp_are_removed() {
+    let marker = format!(r#"e:DigitalSourceType="{CV}trainedAlgorithmicMedia""#);
+    let text = raw_profile("xmp", packet(&marker, "").as_bytes());
+    for chunk in text_chunks("Raw profile type xmp", &text) {
+        let out = export(&png(chunk), PLAIN_PNG, true);
+        let flat = String::from_utf8_lossy(&out.bytes).replace('\n', "");
+        assert!(removed(
+            &out.report,
+            MetadataCategory::Xmp,
+            "DigitalSourceType"
+        ));
+        assert!(!flat.contains(&hex("trainedAlgorithmicMedia")));
+        assert!(flat.contains(&hex("KEEP")));
+    }
+}
+
+#[test]
+fn google_credit_in_imagemagick_raw_iptc_is_removed() {
+    let iim = iptc_dataset(2, 110, GOOGLE_CREDIT.as_bytes());
+    for chunk in text_chunks("Raw profile type iptc", &raw_profile("iptc", &iim)) {
+        let out = export(&png(chunk), PLAIN_PNG, true);
+        assert!(!contains(&out.bytes, b"Raw profile type iptc"));
+        assert!(removed(
+            &out.report,
+            MetadataCategory::Text,
+            "Raw profile type iptc"
+        ));
+    }
+}
+
+#[test]
+fn raw_profiles_without_ai_markers_are_untouched() {
+    let xmp = raw_profile("xmp", packet("", "").as_bytes());
+    for chunk in text_chunks("Raw profile type xmp", &xmp) {
+        let source = png(chunk);
+        assert_eq!(
+            export(&source, PLAIN_PNG, true).bytes,
+            export(&source, PLAIN_PNG, false).bytes
+        );
+    }
+}
+
+#[test]
+fn attribute_values_containing_quotes_survive() {
+    // The second packet also exercises the ordinary correction pass, which
+    // rebuilds any element carrying a managed attribute.
+    for managed in [
+        "",
+        r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:ImageWidth="9""#,
+    ] {
+        let attrs = format!(
+            r#"{managed} photoshop:Headline='say "hi" now' photoshop:Credit="{GOOGLE_CREDIT}""#
+        );
+        for strip in [false, true] {
+            let out = export(&jpeg_xmp(&packet(&attrs, "")), PLAIN_JPG, strip);
+            let text = String::from_utf8_lossy(&out.bytes).into_owned();
+            assert!(text.contains("KEEP"), "strip={strip}");
+            assert!(
+                text.contains("say &quot;hi&quot; now") || text.contains(r#"'say "hi" now'"#),
+                "strip={strip}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ai_source_type_is_matched_by_suffix_and_per_text_node() {
+    for children in [
+        "<e:DigitalSourceType>digsrctype:trainedAlgorithmicMedia</e:DigitalSourceType>".to_string(),
+        format!(
+            r#"<e:DigitalSourceType rdf:parseType="Resource"><rdf:value>{CV}trainedAlgorithmicMedia</rdf:value><dc:source>note</dc:source></e:DigitalSourceType>"#
+        ),
+    ] {
+        let (out, _) = run(&jpeg_xmp(&packet("", &children)));
+        assert!(!out.contains("trainedAlgorithmicMedia"), "{children}");
+        assert!(out.contains("KEEP"));
+    }
+}
+
+#[test]
+fn nested_attribute_heavy_xmp_does_not_multiply_the_work() {
+    // ~60x the cost of one scan if every wrapper rescans its subtree. A PNG
+    // source, because the packet is too big for one JPEG segment.
+    let attrs: String = (0..4000).map(|i| format!(r#" a{i}="1""#)).collect();
+    let nested = format!(
+        "{}<dc:x{attrs}/>{}",
+        "<photoshop:A>".repeat(50),
+        "</photoshop:A>".repeat(50)
+    );
+    let xmp = [
+        &b"XML:com.adobe.xmp\0\0\0\0\0"[..],
+        packet("", &nested).as_bytes(),
+    ]
+    .concat();
+    let source = png(png_chunk(b"iTXt", &xmp));
+    let time = |strip| {
+        let start = std::time::Instant::now();
+        assert!(contains(&export(&source, PLAIN_PNG, strip).bytes, b"KEEP"));
+        start.elapsed()
+    };
+    let (plain, stripped) = (time(false), time(true));
+    assert!(stripped < plain * 10, "{stripped:?} vs {plain:?}");
 }

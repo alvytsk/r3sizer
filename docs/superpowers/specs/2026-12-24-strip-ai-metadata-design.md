@@ -21,7 +21,7 @@ markers on export and leaves all other metadata alone.
   platform will not label the image.
 - C2PA manifests: already never copied to the output, with or without the option.
 - Edit history (`xmpMM:History`), EXIF `Software` / `ImageDescription`, JPEG
-  comments, and PNG text keys not listed below. Extend the list when a real
+  comments, XMP inside EXIF tag 0x02BC, and PNG text keys not listed below. Extend the list when a real
   file shows a need.
 
 ## Approaches considered
@@ -43,7 +43,8 @@ markers on export and leaves all other metadata alone.
 | `photoshop:LegacyIPTCDigest` | IPTC bytes were edited, so the digest is stale |
 | PNG text `parameters` | value has the A1111 signature (`Steps:` and `Sampler:`) |
 | PNG text `prompt`, `workflow` | value is a JSON object (ComfyUI) |
-| PNG text `Dream`, `sd-metadata`, `invokeai_metadata` | always (InvokeAI) |
+| PNG text `Dream`, `sd-metadata`, `invokeai_*` | always (InvokeAI) |
+| PNG text `Raw profile type *` (ImageMagick) | XMP is edited by the XMP rules above; other profiles are dropped when they hold the Google credit or the A1111 signature |
 | EXIF UserComment | A1111 signature, in ASCII or UTF-16 |
 
 XMP names match by namespace URI. Values are read from all three forms:
@@ -59,7 +60,8 @@ already dropped whole today, so it cannot leak a marker.
   to stderr as `note:`, not `warning:`. JSON output is unchanged.
 - WASM: `strip_ai` on `MetadataExportRequest`, defaulting to `false`.
   `generated.ts` is regenerated.
-- Web: a checkbox in the export options. Requested removals do not trigger the
+- Web: a switch in an Export section of the parameter panel. The export message
+  floats over the image and can be dismissed. Requested removals do not trigger the
   metadata-loss warning. If metadata processing fails, the existing fallback
   exports the encoded image with no source metadata.
 - No new dependencies.

@@ -40,9 +40,77 @@ fn is_generator_text(keyword: &str, text: &[u8]) -> bool {
             let text = text.trim_ascii();
             text.starts_with(b"{") && text.ends_with(b"}")
         }
-        "Dream" | "sd-metadata" | "invokeai_metadata" => true, // InvokeAI
-        _ => false,
+        "Dream" | "sd-metadata" => true, // older InvokeAI
+        _ => keyword.starts_with("invokeai_"),
     }
+}
+
+/// ImageMagick stores profiles it has no PNG chunk for (XMP included) as
+/// `Raw profile type <name>` text: `\n<name>\n<length>\n<hex lines>`.
+const RAW_PROFILE: &str = "Raw profile type ";
+
+fn decode_raw_profile(text: &[u8]) -> Option<Vec<u8>> {
+    let body = text.splitn(4, |&b| b == b'\n').nth(3)?;
+    let digits: Option<Vec<u8>> = body
+        .iter()
+        .filter(|b| !b.is_ascii_whitespace())
+        .map(|&b| char::from(b).to_digit(16).map(|d| d as u8))
+        .collect();
+    let digits = digits?;
+    (digits.len() % 2 == 0).then(|| digits.chunks(2).map(|d| d[0] << 4 | d[1]).collect())
+}
+
+/// An uncompressed `tEXt` payload holding `data` as a raw profile.
+fn encode_raw_profile(keyword: &str, data: &[u8]) -> Payload {
+    let name = &keyword[RAW_PROFILE.len()..];
+    let mut text = format!("{keyword}\0\n{name}\n{:8}", data.len());
+    for (i, b) in data.iter().enumerate() {
+        if i % 36 == 0 {
+            text.push('\n');
+        }
+        text.push_str(&format!("{b:02x}"));
+    }
+    text.push('\n');
+    Payload::PngText {
+        kind: *b"tEXt",
+        data: text.into_bytes(),
+    }
+}
+
+/// What to keep of a raw profile chunk: `None` drops it. XMP is edited in
+/// place; other profiles are dropped whole when they hold a known marker.
+fn strip_raw_profile(
+    keyword: &str,
+    text: &[u8],
+    original: &Payload,
+    limits: &MetadataLimits,
+    issues: &mut Vec<MetadataIssue>,
+) -> Option<Payload> {
+    let Some(profile) = decode_raw_profile(text) else {
+        return Some(original.clone());
+    };
+    // The APP1 variant keeps the JPEG segment's namespace prefix.
+    let prefix = b"http://ns.adobe.com/xap/1.0/\0";
+    let (prefix, body) = match profile.strip_prefix(prefix) {
+        Some(body) => (&prefix[..], body),
+        None => (&b""[..], &profile[..]),
+    };
+    if body.trim_ascii_start().starts_with(b"<") {
+        let (stripped, mut new_issues) = xmp::strip_ai(body, limits, false);
+        let unchanged = new_issues.is_empty();
+        issues.append(&mut new_issues);
+        return match stripped {
+            Some(_) if unchanged => Some(original.clone()),
+            Some(xmp) => Some(encode_raw_profile(keyword, &[prefix, &xmp].concat())),
+            None => None,
+        };
+    }
+    let credit = GOOGLE_CREDIT.as_bytes();
+    if is_a1111(&profile) || profile.windows(credit.len()).any(|w| w == credit) {
+        issues.push(removed(MetadataCategory::Text, keyword));
+        return None;
+    }
+    Some(original.clone())
 }
 
 /// Remove known AI markers from `bundle`, reporting each removed field as
@@ -87,6 +155,15 @@ pub fn strip_ai(bundle: &MetadataBundle, limits: &MetadataLimits) -> MetadataBun
                 match png::text_entry(kind, data, limits.max_payload_bytes) {
                     Some((keyword, text)) if is_generator_text(&keyword, &text) => {
                         issues.push(removed(MetadataCategory::Text, &keyword));
+                    }
+                    Some((keyword, text)) if keyword.starts_with(RAW_PROFILE) => {
+                        payloads.extend(strip_raw_profile(
+                            &keyword,
+                            &text,
+                            payload,
+                            limits,
+                            &mut issues,
+                        ));
                     }
                     _ => payloads.push(payload.clone()),
                 }
