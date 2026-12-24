@@ -40,6 +40,7 @@ pub(super) const TAG_PIXEL_X_DIM: u16 = 0xa002;
 pub(super) const TAG_PIXEL_Y_DIM: u16 = 0xa003;
 pub(super) const TAG_COLOR_SPACE: u16 = 0xa001;
 pub(super) const TAG_INTEROP_INDEX: u16 = 0x0001;
+pub(super) const TAG_USER_COMMENT: u16 = 0x9286;
 pub(super) const TAG_MAKER_NOTE: u16 = 0x927c;
 pub(super) const TAG_SUB_IFDS: u16 = 0x014a;
 pub(super) const TAG_JPEG_IF_OFFSET: u16 = 0x0201;

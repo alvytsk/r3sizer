@@ -46,6 +46,23 @@ pub fn correct(
     }
 }
 
+/// Remove the Exif `UserComment` when `matches` accepts its raw value
+/// (character-code prefix included), zeroing the text it pointed at.
+///
+/// `Ok(None)` means nothing matched, or that the block is one [`correct`]
+/// will reject anyway. `Err` means the value shares bytes with something
+/// else, so the block should be omitted, as `correct` does for aliasing.
+pub(crate) fn remove_user_comment(
+    raw: &[u8],
+    limits: &MetadataLimits,
+    matches: fn(&[u8]) -> bool,
+) -> Result<Option<Vec<u8>>, MetadataIssue> {
+    match reader::parse(raw, limits) {
+        Ok(parsed) => patch::remove_user_comment(raw, &parsed, matches),
+        Err(_) => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

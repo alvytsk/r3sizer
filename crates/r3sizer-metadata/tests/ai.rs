@@ -6,6 +6,13 @@
 use r3sizer_metadata::*;
 
 const PLAIN_JPG: &[u8] = include_bytes!("fixtures/plain.jpg");
+const PLAIN_PNG: &[u8] = include_bytes!("fixtures/plain.png");
+const PLAIN_WEBP: &[u8] = include_bytes!("fixtures/plain.webp");
+const METADATA_JPG: &[u8] = include_bytes!("fixtures/metadata.jpg");
+const METADATA_PNG: &[u8] = include_bytes!("fixtures/metadata.png");
+const METADATA_WEBP: &[u8] = include_bytes!("fixtures/metadata.webp");
+
+const A1111: &str = "a cat\nNegative prompt: dog\nSteps: 20, Sampler: Euler a, Seed: 1";
 
 const CV: &str = "http://cv.iptc.org/newscodes/digitalsourcetype/";
 const GOOGLE_CREDIT: &str = "Made with Google AI";
@@ -205,4 +212,196 @@ fn malformed_xmp_is_dropped_not_leaked() {
         .issues
         .iter()
         .any(|i| i.reason == MetadataIssueReason::Malformed));
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let crc = crc32fast::hash(&out[4..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+    out
+}
+
+fn png(chunk: Vec<u8>) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(png_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]));
+    out.extend(chunk);
+    out.extend(png_chunk(b"IEND", &[]));
+    out
+}
+
+fn compress(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+/// `keyword`/`text` in each of the four PNG text encodings.
+fn text_chunks(keyword: &str, text: &str) -> [Vec<u8>; 4] {
+    let (k, t) = (keyword.as_bytes(), text.as_bytes());
+    [
+        png_chunk(b"tEXt", &[k, b"\0", t].concat()),
+        png_chunk(b"zTXt", &[k, b"\0\0", &compress(t)].concat()),
+        png_chunk(b"iTXt", &[k, b"\0\0\0\0\0", t].concat()),
+        png_chunk(b"iTXt", &[k, b"\0\x01\0\0\0", &compress(t)].concat()),
+    ]
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn png_generator_text_is_removed() {
+    for (keyword, text) in [
+        ("parameters", A1111),
+        ("prompt", r#"{"1":{}}"#),
+        ("workflow", " {\"1\":{}}\n"),
+        ("Dream", "x"),
+        ("sd-metadata", "x"),
+        ("invokeai_metadata", "x"),
+    ] {
+        for chunk in text_chunks(keyword, text) {
+            let out = export(&png(chunk), PLAIN_PNG, true);
+            assert!(!contains(&out.bytes, keyword.as_bytes()), "{keyword}");
+            assert!(removed(&out.report, MetadataCategory::Text, keyword));
+        }
+    }
+}
+
+#[test]
+fn ordinary_png_text_is_kept() {
+    for (keyword, text) in [
+        ("parameters", "ISO 100"),
+        ("prompt", "Describe your day"),
+        ("Author", "Jane"),
+    ] {
+        for chunk in text_chunks(keyword, text) {
+            let out = export(&png(chunk), PLAIN_PNG, true);
+            assert!(contains(&out.bytes, keyword.as_bytes()), "{keyword}");
+        }
+    }
+}
+
+/// Little-endian TIFF: IFD0 {Artist, ExifIFD}, Exif IFD {UserComment}, then
+/// the two values. `alias` points Artist at the UserComment bytes.
+fn exif_jpeg(comment: &[u8], alias: bool) -> Vec<u8> {
+    const ARTIST: &[u8] = b"Jane Artist\0";
+    let (exif_ifd, comment_at) = (8 + 30, 8 + 30 + 18);
+    let artist_at = if alias {
+        comment_at
+    } else {
+        comment_at + comment.len()
+    };
+    let mut t = b"II\x2a\0\x08\0\0\0".to_vec();
+    let entry = |t: &mut Vec<u8>, tag: u16, kind: u16, count: usize, value: usize| {
+        t.extend(tag.to_le_bytes());
+        t.extend(kind.to_le_bytes());
+        t.extend((count as u32).to_le_bytes());
+        t.extend((value as u32).to_le_bytes());
+    };
+    t.extend(2u16.to_le_bytes());
+    entry(&mut t, 0x013b, 2, ARTIST.len(), artist_at);
+    entry(&mut t, 0x8769, 4, 1, exif_ifd);
+    t.extend([0; 4]);
+    t.extend(1u16.to_le_bytes());
+    entry(&mut t, 0x9286, 7, comment.len(), comment_at);
+    t.extend([0; 4]);
+    t.extend_from_slice(comment);
+    t.extend_from_slice(ARTIST);
+    jpeg(&[jpeg_segment(0xE1, &[b"Exif\0\0", &t[..]].concat())])
+}
+
+fn read_exif(bytes: &[u8]) -> exif::Exif {
+    exif::Reader::new()
+        .read_from_container(&mut std::io::Cursor::new(bytes))
+        .expect("output EXIF must parse")
+}
+
+#[test]
+fn a1111_user_comment_is_removed() {
+    let utf16 = |to_bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        let text: Vec<u8> = A1111.encode_utf16().flat_map(to_bytes).collect();
+        [b"UNICODE\0", &text[..]].concat()
+    };
+    for comment in [
+        [b"ASCII\0\0\0", A1111.as_bytes()].concat(),
+        utf16(u16::to_le_bytes),
+        utf16(u16::to_be_bytes),
+    ] {
+        let out = export(&exif_jpeg(&comment, false), PLAIN_JPG, true);
+        assert!(!contains(&out.bytes, &comment[8..]));
+        assert!(removed(&out.report, MetadataCategory::Exif, "UserComment"));
+        let tags = read_exif(&out.bytes);
+        let artist = tags.get_field(exif::Tag::Artist, exif::In::PRIMARY);
+        assert!(artist.is_some_and(|f| f.display_value().to_string().contains("Jane Artist")));
+        assert!(tags
+            .get_field(exif::Tag::UserComment, exif::In::PRIMARY)
+            .is_none());
+    }
+}
+
+#[test]
+fn ordinary_user_comment_is_kept() {
+    let out = export(
+        &exif_jpeg(b"ASCII\0\0\0Family trip", false),
+        PLAIN_JPG,
+        true,
+    );
+    assert!(contains(&out.bytes, b"Family trip"));
+}
+
+#[test]
+fn user_comment_aliasing_a_kept_value_drops_exif() {
+    let comment = [b"ASCII\0\0\0", A1111.as_bytes()].concat();
+    let out = export(&exif_jpeg(&comment, true), PLAIN_JPG, true);
+    assert!(!contains(&out.bytes, b"Exif\0\0"));
+    assert!(out.report.issues.iter().any(|i| {
+        i.reason == MetadataIssueReason::Malformed && i.field.as_deref() == Some("aliasing")
+    }));
+}
+
+#[test]
+fn source_without_ai_markers_is_byte_identical() {
+    for (source, destination) in [
+        (METADATA_JPG, PLAIN_JPG),
+        (METADATA_PNG, PLAIN_PNG),
+        (METADATA_WEBP, PLAIN_WEBP),
+    ] {
+        let kept = export(source, destination, false);
+        let stripped = export(source, destination, true);
+        assert_eq!(kept.bytes, stripped.bytes);
+        assert_eq!(kept.report, stripped.report);
+    }
+}
+
+#[test]
+fn markers_are_gone_across_all_destinations() {
+    let marker = format!(r#"e:DigitalSourceType="{CV}trainedAlgorithmicMedia""#);
+    let mut source = METADATA_JPG[..2].to_vec();
+    source.extend(xmp_segment(&packet(&marker, "")));
+    source.extend_from_slice(&METADATA_JPG[2..]);
+    for destination in [PLAIN_JPG, PLAIN_PNG, PLAIN_WEBP] {
+        let out = export(&source, destination, true);
+        assert!(!contains(&out.bytes, b"trainedAlgorithmicMedia"));
+        for kept in ["KEEP", "Fixture Author", "Fixture Copyright"] {
+            assert!(contains(&out.bytes, kept.as_bytes()), "{kept}");
+        }
+    }
+}
+
+#[test]
+fn webp_source_markers_are_removed() {
+    let marker = format!(r#"e:DigitalSourceType="{CV}trainedAlgorithmicMedia""#);
+    let mut xmp = packet(&marker, "").into_bytes();
+    if !xmp.len().is_multiple_of(2) {
+        xmp.push(b' ');
+    }
+    let body = [b"WEBPXMP ", &(xmp.len() as u32).to_le_bytes()[..], &xmp[..]].concat();
+    let source = [b"RIFF", &(body.len() as u32).to_le_bytes()[..], &body[..]].concat();
+    let out = export(&source, PLAIN_WEBP, true);
+    assert!(!contains(&out.bytes, b"trainedAlgorithmicMedia"));
+    assert!(contains(&out.bytes, b"KEEP"));
 }

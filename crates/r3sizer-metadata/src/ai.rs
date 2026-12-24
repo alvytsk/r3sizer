@@ -7,9 +7,10 @@
 //! handling here: no container scanner ever carries them over.
 
 use crate::bundle::{MetadataBundle, Payload};
+use crate::containers::png;
 use crate::limits::MetadataLimits;
 use crate::types::{MetadataCategory, MetadataIssue, MetadataIssueReason, MetadataReport};
-use crate::{iptc, xmp};
+use crate::{exif, iptc, xmp};
 
 /// Credit line Google's image tools write to XMP and IPTC.
 pub(crate) const GOOGLE_CREDIT: &str = "Made with Google AI";
@@ -19,6 +20,28 @@ fn removed(category: MetadataCategory, field: &str) -> MetadataIssue {
         category,
         reason: MetadataIssueReason::RemovedByRequest,
         field: Some(field.to_string()),
+    }
+}
+
+/// Automatic1111/Forge generation parameters.
+fn is_a1111(value: &[u8]) -> bool {
+    // ponytail: dropping NULs reads UTF-16 of either byte order as ASCII.
+    // Non-ASCII text turns to noise, but only these two ASCII tokens matter.
+    let ascii: Vec<u8> = value.iter().copied().filter(|&b| b != 0).collect();
+    let has = |token: &[u8]| ascii.windows(token.len()).any(|w| w == token);
+    has(b"Steps:") && has(b"Sampler:")
+}
+
+fn is_generator_text(keyword: &str, text: &[u8]) -> bool {
+    match keyword {
+        "parameters" => is_a1111(text),
+        // ComfyUI stores its node graph as a JSON object under these.
+        "prompt" | "workflow" => {
+            let text = text.trim_ascii();
+            text.starts_with(b"{") && text.ends_with(b"}")
+        }
+        "Dream" | "sd-metadata" | "invokeai_metadata" => true, // InvokeAI
+        _ => false,
     }
 }
 
@@ -52,7 +75,26 @@ pub fn strip_ai(bundle: &MetadataBundle, limits: &MetadataLimits) -> MetadataBun
                 issues.append(&mut new_issues);
                 payloads.extend(stripped.map(Payload::Xmp));
             }
-            other => payloads.push(other.clone()),
+            Payload::Exif(raw) => match exif::remove_user_comment(raw, limits, is_a1111) {
+                Ok(Some(stripped)) => {
+                    issues.push(removed(MetadataCategory::Exif, "UserComment"));
+                    payloads.push(Payload::Exif(stripped));
+                }
+                Ok(None) => payloads.push(payload.clone()),
+                Err(issue) => issues.push(issue),
+            },
+            Payload::PngText { kind, data } => {
+                match png::text_entry(kind, data, limits.max_payload_bytes) {
+                    Some((keyword, text)) if is_generator_text(&keyword, &text) => {
+                        issues.push(removed(MetadataCategory::Text, &keyword));
+                    }
+                    _ => payloads.push(payload.clone()),
+                }
+            }
+            Payload::Icc(_)
+            | Payload::JpegComment(_)
+            | Payload::JfifDensity { .. }
+            | Payload::PngDensity { .. } => payloads.push(payload.clone()),
         }
     }
 
