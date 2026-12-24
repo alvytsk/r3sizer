@@ -165,8 +165,8 @@ production build, reading the exported blob's bytes each time:
 - "Remove AI metadata" off (the default): all three values present.
 - On: both AI values absent, `KEEPRIGHTS` present, and the status line read
   `AI metadata removed: DigitalSourceType, Credit`.
-- No horizontal overflow at 390 px; the checkbox and status line wrap under
-  the save button.
+- The option is the "Export" switch in the parameter panel; the status message
+  floats over the image and does not change the toolbar height.
 
 The source was synthetic. No photo actually labelled by a platform was tested.
 

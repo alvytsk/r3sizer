@@ -353,32 +353,46 @@ it("discards a stale export when the button is unmounted mid-export (toolbar cle
   }
 });
 
-it("removes AI metadata only after the checkbox is ticked", async () => {
+it("exports with the stored AI metadata preference", async () => {
+  setOutput({});
   stubCanvas();
+  stubDownloadLink();
   vi.mocked(preserveEncodedMetadata).mockImplementation(async (_source, blob) => ({
     blob,
     report: { issues: [] },
   }));
-  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-  setOutput({});
   const el = renderButton();
-  const checkbox = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  expect(checkbox.checked).toBe(false);
-  expect(checkbox.closest("label")?.textContent).toBe("Remove AI metadata");
-
-  const save = async () => {
-    await act(async () => {
+  const save = () =>
+    act(async () => {
       saveButton(el).click();
       await flush();
     });
-  };
+
   await save();
-  act(() => checkbox.click());
+  act(() => useExportPrefsStore.getState().setStripAiMetadata(true));
   await save();
 
   expect(vi.mocked(preserveEncodedMetadata).mock.calls.map((c) => c[3])).toEqual([false, true]);
-  expect(useExportPrefsStore.getState().stripAiMetadata).toBe(true);
-  expect(JSON.parse(localStorage.getItem("r3sizer-prefs")!).stripAiMetadata).toBe(true);
+});
+
+it("lets the export message be dismissed", async () => {
+  setOutput({});
+  stubCanvas();
+  stubDownloadLink();
+  vi.mocked(preserveEncodedMetadata).mockImplementation(async (_source, blob) => ({
+    blob,
+    report: {
+      issues: [{ category: "xmp", reason: "removed_by_request", field: "DigitalSourceType" }],
+    },
+  }));
+  const el = renderButton();
+  await act(async () => {
+    saveButton(el).click();
+    await flush();
+    await flush();
+  });
+  expect(el.querySelector('[role="status"]')).not.toBeNull();
+
+  act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click());
+  expect(el.querySelector('[role="status"]')).toBeNull();
 });

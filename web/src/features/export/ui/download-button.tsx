@@ -1,4 +1,4 @@
-import { Download } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useExportPrefsStore } from "@/entities/export-preferences";
@@ -16,7 +16,6 @@ export function DownloadButton() {
   const format = useExportPrefsStore((s) => s.exportFormat);
   const quality = useExportPrefsStore((s) => s.exportQuality);
   const stripAi = useExportPrefsStore((s) => s.stripAiMetadata);
-  const setStripAi = useExportPrefsStore((s) => s.setStripAiMetadata);
   const setFormat = useExportPrefsStore((s) => s.setExportFormat);
   const setQuality = useExportPrefsStore((s) => s.setExportQuality);
 
@@ -124,7 +123,7 @@ export function DownloadButton() {
   ] as const;
 
   return (
-    <div className="flex flex-col gap-1">
+    <>
       <div className="flex items-center gap-2">
         {/* Format selector — hidden below lg */}
         <div className="hidden lg:flex rounded-md border border-border/40 overflow-hidden">
@@ -184,19 +183,25 @@ export function DownloadButton() {
           <span className="hidden lg:inline">{t("download.save")}</span>
         </Button>
       </div>
-      <label
-        className="flex items-center gap-1.5 text-[11px] font-mono text-muted-foreground cursor-pointer"
-        title={t("download.stripAiMetadataHint")}
-      >
-        <input
-          type="checkbox"
-          className="accent-primary"
-          checked={stripAi}
-          onChange={(e) => setStripAi(e.target.checked)}
-        />
-        {t("download.stripAiMetadata")}
-      </label>
-      <MetadataMessage state={message} />
-    </div>
+      {/* Floats over the studio's center column (the nearest positioned
+          ancestor) so a message never changes the toolbar height. */}
+      {message && (
+        <div className="absolute bottom-3 left-3 z-20 flex max-w-[min(26rem,calc(100%-1.5rem))] items-start gap-2 rounded-md border border-border/40 bg-popover px-3 py-2 shadow-md">
+          <div className="space-y-1">
+            <MetadataMessage state={message} />
+          </div>
+          {message.kind !== "pending" && (
+            <button
+              type="button"
+              onClick={() => setMessage(null)}
+              aria-label={t("download.dismiss")}
+              className="-m-1 rounded-sm p-1 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }

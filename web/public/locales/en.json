@@ -33,6 +33,7 @@
     "processPrompt": "Process an image to see pipeline results"
   },
   "params": {
+    "export": "Export",
     "dimensions": "Dimensions",
     "preset": "Preset",
     "selectPreset": "Select preset…",
@@ -148,8 +149,9 @@
     "std": "Std",
     "low": "Low",
     "preparing": "Preparing download\u2026",
+    "dismiss": "Dismiss",
     "stripAiMetadata": "Remove AI metadata",
-    "stripAiMetadataHint": "Removes known AI labels and prompts from the file. Does not affect watermarks in the pixels.",
+    "stripAiMetadataHint": "Leaves known AI labels and prompts out of the saved file. Watermarks in the pixels stay.",
     "aiMetadataRemoved": "AI metadata removed: {{fields}}",
     "metadataPartial": "Download prepared. Some original metadata could not be retained.",
     "metadataIssue": "{{category}}: {{reason}}",
