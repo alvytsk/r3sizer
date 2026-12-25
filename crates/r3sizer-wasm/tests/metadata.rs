@@ -12,6 +12,7 @@ fn metadata_response_uses_typed_bytes_and_nullable_fields() {
             orientation: r3sizer_metadata::OrientationAction::Normalize,
             color: r3sizer_metadata::ColorAction::Srgb,
         },
+        strip_ai: false,
     };
     let result =
         r3sizer_wasm::preserve_metadata(serde_wasm_bindgen::to_value(&request).unwrap()).unwrap();

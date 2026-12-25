@@ -669,7 +669,7 @@ patch: ParamPatch, };
 
 export type MetadataCategory = "exif" | "xmp" | "iptc" | "icc" | "text" | "thumbnail" | "maker_note" | "density" | "unknown";
 
-export type MetadataIssueReason = "unsupported" | "malformed" | "removed_stale" | "unverified" | "limit_exceeded" | "merge_failed";
+export type MetadataIssueReason = "unsupported" | "malformed" | "removed_stale" | "unverified" | "limit_exceeded" | "merge_failed" | "removed_by_request";
 
 export type MetadataIssue = { 
 /**
@@ -725,7 +725,11 @@ encoded: Uint8Array,
 /**
  * Facts about the output image needed to decide what metadata is valid
  */
-facts: OutputFacts, };
+facts: OutputFacts, 
+/**
+ * Remove known AI markers before merging (see `strip_ai`)
+ */
+strip_ai: boolean, };
 
 export type MetadataExportResponse = { 
 /**

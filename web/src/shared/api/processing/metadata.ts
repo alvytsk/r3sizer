@@ -14,12 +14,14 @@ function fallback(encoded: Blob, reason: MetadataIssueReason) {
 /**
  * Copy the source file's metadata into an already-encoded output image.
  * Never rejects: any metadata-side failure returns the original `encoded`
- * blob with a report explaining what was lost.
+ * blob with a report explaining what was lost. With `stripAi`, known AI
+ * markers are left out and reported as `removed_by_request`.
  */
 export async function preserveEncodedMetadata(
   source: File,
   encoded: Blob,
   facts: OutputFacts,
+  stripAi = false,
 ): Promise<{ blob: Blob; report: MetadataReport }> {
   if (source.size > MAX_SOURCE_BYTES) return fallback(encoded, "limit_exceeded");
 
@@ -33,7 +35,12 @@ export async function preserveEncodedMetadata(
   try {
     // Fresh buffers: exportMetadata transfers (detaches) them.
     const encodedBytes = new Uint8Array(await encoded.arrayBuffer());
-    const response = await exportMetadata({ source: sourceBytes, encoded: encodedBytes, facts });
+    const response = await exportMetadata({
+      source: sourceBytes,
+      encoded: encodedBytes,
+      facts,
+      strip_ai: stripAi,
+    });
     return {
       blob: new Blob([response.bytes as Uint8Array<ArrayBuffer>], { type: encoded.type }),
       report: response.report,

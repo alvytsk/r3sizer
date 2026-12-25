@@ -19,8 +19,8 @@ use crate::exif::reader::{Endian, Entry};
 use crate::exif::reader::{
     EntryValue, Ifd, IfdKind, Parsed, TAG_COLOR_SPACE, TAG_EXIF_IFD, TAG_GPS_IFD, TAG_IMAGE_HEIGHT,
     TAG_IMAGE_WIDTH, TAG_INTEROP_IFD, TAG_INTEROP_INDEX, TAG_JPEG_IF_LENGTH, TAG_JPEG_IF_OFFSET,
-    TAG_MAKER_NOTE, TAG_ORIENTATION, TAG_PIXEL_X_DIM, TAG_PIXEL_Y_DIM, TAG_SUB_IFDS, TYPE_ASCII,
-    TYPE_LONG, TYPE_SHORT, TYPE_UNDEFINED,
+    TAG_MAKER_NOTE, TAG_ORIENTATION, TAG_PIXEL_X_DIM, TAG_PIXEL_Y_DIM, TAG_SUB_IFDS,
+    TAG_USER_COMMENT, TYPE_ASCII, TYPE_LONG, TYPE_SHORT, TYPE_UNDEFINED,
 };
 use crate::limits::checked_range;
 use crate::types::{
@@ -603,6 +603,72 @@ pub(super) fn apply(
     }
 
     Ok((out, all_issues))
+}
+
+pub(super) fn remove_user_comment(
+    raw: &[u8],
+    parsed: &Parsed,
+    matches: fn(&[u8]) -> bool,
+) -> Result<Option<Vec<u8>>, MetadataIssue> {
+    let Some(exif_ifd) = &parsed.exif_ifd else {
+        return Ok(None);
+    };
+    let is_target = |e: &&Entry| {
+        e.tag == TAG_USER_COMMENT
+            && matches!(&e.value, EntryValue::OutOfLine(r) if matches(&raw[r.clone()]))
+    };
+    let Some(target) = exif_ifd.entries.iter().find(is_target) else {
+        return Ok(None);
+    };
+    let EntryValue::OutOfLine(range) = &target.value else {
+        return Ok(None);
+    };
+
+    let ifds = [
+        Some(&parsed.ifd0),
+        parsed.exif_ifd.as_ref(),
+        parsed.gps_ifd.as_ref(),
+        parsed.interop_ifd.as_ref(),
+    ];
+    let tiff_header = 0..8;
+    let mut others = Vec::from([tiff_header]);
+    for ifd in ifds.into_iter().flatten().chain(&parsed.thumbnail_chain) {
+        others.push(ifd.table_span.clone());
+        for e in &ifd.entries {
+            if let EntryValue::OutOfLine(r) = &e.value {
+                if !std::ptr::eq(e, target) {
+                    others.push(r.clone());
+                }
+            }
+        }
+    }
+    if others
+        .iter()
+        .any(|o| o.start < range.end && range.start < o.end)
+    {
+        return Err(issue(
+            MetadataCategory::Exif,
+            MetadataIssueReason::Malformed,
+            "aliasing",
+        ));
+    }
+
+    let kept: Vec<FinalEntry> = exif_ifd
+        .entries
+        .iter()
+        .filter(|e| !std::ptr::eq(*e, target))
+        .map(verbatim)
+        .collect();
+    let next = exif_ifd.next_ifd_field_pos;
+    let mut next_ifd_value = [0u8; 4];
+    next_ifd_value.copy_from_slice(&raw[next..next + 4]);
+    let span = exif_ifd.table_span.clone();
+    let table = rebuild_table(parsed.endian, span.len(), &kept, next_ifd_value);
+
+    let mut out = raw.to_vec();
+    out[span].copy_from_slice(&table);
+    out[range.clone()].fill(0);
+    Ok(Some(out))
 }
 
 fn push_plan(

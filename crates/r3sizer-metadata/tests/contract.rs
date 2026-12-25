@@ -102,6 +102,10 @@ fn metadata_issue_reason_snake_case() {
         serde_json::to_string(&MetadataIssueReason::MergeFailed).unwrap(),
         "\"merge_failed\""
     );
+    assert_eq!(
+        serde_json::to_string(&MetadataIssueReason::RemovedByRequest).unwrap(),
+        "\"removed_by_request\""
+    );
 }
 
 /// Pins `MetadataLimits::default()` to the plan's named budgets: 256 MiB

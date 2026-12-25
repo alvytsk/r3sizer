@@ -16,7 +16,10 @@ pub fn preserve_metadata(request: JsValue) -> Result<JsValue, JsValue> {
         .map_err(|err| JsValue::from_str(&err.to_string()))?;
 
     let limits = r3sizer_metadata::MetadataLimits::default();
-    let source = r3sizer_metadata::extract(&request.source, &limits);
+    let mut source = r3sizer_metadata::extract(&request.source, &limits);
+    if request.strip_ai {
+        source = r3sizer_metadata::strip_ai(&source, &limits);
+    }
     let result = r3sizer_metadata::merge(request.encoded, &source, &request.facts, &limits);
 
     let response = r3sizer_metadata::MetadataExportResponse {

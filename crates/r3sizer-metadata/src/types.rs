@@ -44,6 +44,8 @@ pub enum MetadataIssueReason {
     LimitExceeded,
     /// Merge operation failed
     MergeFailed,
+    /// Removed because the caller asked for it (see `strip_ai`)
+    RemovedByRequest,
 }
 
 /// A single issue encountered during metadata processing.
@@ -128,6 +130,9 @@ pub struct MetadataExportRequest {
     pub encoded: Vec<u8>,
     /// Facts about the output image needed to decide what metadata is valid
     pub facts: OutputFacts,
+    /// Remove known AI markers before merging (see `strip_ai`)
+    #[serde(default)]
+    pub strip_ai: bool,
 }
 
 /// Response containing the merged output image bytes and diagnostic report.

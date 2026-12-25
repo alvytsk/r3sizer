@@ -115,6 +115,7 @@ afterEach(() => {
   useOutputStore.getState().clearOutput();
   useExportPrefsStore.getState().setExportFormat("jpeg");
   useExportPrefsStore.getState().setExportQuality(90);
+  useExportPrefsStore.getState().setStripAiMetadata(false);
   vi.restoreAllMocks();
   vi.mocked(preserveEncodedMetadata).mockReset();
 });
@@ -350,4 +351,48 @@ it("discards a stale export when the button is unmounted mid-export (toolbar cle
   for (const call of errorSpy.mock.calls) {
     expect(call.join(" ")).not.toMatch(/unmounted component/i);
   }
+});
+
+it("exports with the stored AI metadata preference", async () => {
+  setOutput({});
+  stubCanvas();
+  stubDownloadLink();
+  vi.mocked(preserveEncodedMetadata).mockImplementation(async (_source, blob) => ({
+    blob,
+    report: { issues: [] },
+  }));
+  const el = renderButton();
+  const save = () =>
+    act(async () => {
+      saveButton(el).click();
+      await flush();
+    });
+
+  await save();
+  act(() => useExportPrefsStore.getState().setStripAiMetadata(true));
+  await save();
+
+  expect(vi.mocked(preserveEncodedMetadata).mock.calls.map((c) => c[3])).toEqual([false, true]);
+});
+
+it("lets the export message be dismissed", async () => {
+  setOutput({});
+  stubCanvas();
+  stubDownloadLink();
+  vi.mocked(preserveEncodedMetadata).mockImplementation(async (_source, blob) => ({
+    blob,
+    report: {
+      issues: [{ category: "xmp", reason: "removed_by_request", field: "DigitalSourceType" }],
+    },
+  }));
+  const el = renderButton();
+  await act(async () => {
+    saveButton(el).click();
+    await flush();
+    await flush();
+  });
+  expect(el.querySelector('[role="status"]')).not.toBeNull();
+
+  act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click());
+  expect(el.querySelector('[role="status"]')).toBeNull();
 });

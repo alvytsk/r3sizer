@@ -75,6 +75,29 @@ reports internally (e.g. `maker_note/unverified`, `exif/removed_stale`,
 appear in stdout, `--diagnostics` JSON, or (for `sweep`) `summary.json`;
 they don't affect the exit code or `sweep`'s success/failure counts.
 
+### Removing AI markers
+
+Editors can label a lightly retouched photo as AI content. Both `process` and
+`sweep` accept `--strip-ai-metadata` (off by default) to leave those markers
+out of the output while keeping the rest of the metadata:
+
+```sh
+r3sizer process -i photo.jpg -o out.jpg --width 1600 --height 1067 --strip-ai-metadata
+```
+
+It removes the IPTC AI source types and AI system/prompt fields, the
+"Made with Google AI" credit, links to an embedded C2PA manifest (the manifest
+itself is never carried over, with or without the flag), and Automatic1111,
+ComfyUI, and InvokeAI generation data in PNG text or EXIF UserComment. Each
+removed field is listed on stderr with a `note:` prefix:
+
+```
+note: out.jpg: metadata xmp/removed_by_request (DigitalSourceType)
+```
+
+It does not touch watermarks in the pixels (such as SynthID), `xmpMM:History`,
+or EXIF `Software`, so it can't guarantee that a platform won't label the image.
+
 ---
 
 ## `sweep` — Batch mode

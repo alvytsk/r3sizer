@@ -7,6 +7,8 @@
 //! and left out rather than copied, since previews and dimension-dependent
 //! data go stale across a resize.
 
+use std::ops::Range;
+
 use crate::containers::Collector;
 use crate::limits::checked_range;
 use crate::types::{MetadataCategory, MetadataIssueReason};
@@ -174,63 +176,64 @@ pub(crate) fn parse_irbs(data: &[u8], collector: &mut Collector) {
     }
 }
 
+/// Parse the IIM dataset starting at `pos` into its (record, dataset)
+/// numbers and value range; the next dataset starts at the range's end.
+///
+/// Every dataset starts with the `0x1C` tag marker, followed by a record
+/// number, dataset number, and a length (standard 2-byte form, or the
+/// rarely-used extended form where the top bit of the first length byte
+/// signals a count of following length-bytes). `None` on any truncation or
+/// malformed tag.
+fn read_dataset(data: &[u8], pos: usize) -> Option<(u8, u8, Range<usize>)> {
+    let header = checked_range(pos, 3, 1, data.len())?;
+    if data[pos] != 0x1C {
+        return None;
+    }
+    let first = *data.get(header.end)?;
+    let len_range = if first & 0x80 != 0 {
+        let n = (first & 0x7F) as usize;
+        if n > std::mem::size_of::<usize>() {
+            return None;
+        }
+        checked_range(header.end + 1, n, 1, data.len())?
+    } else {
+        checked_range(header.end, 2, 1, data.len())?
+    };
+    let len = data[len_range.clone()]
+        .iter()
+        .fold(0usize, |len, &b| (len << 8) | b as usize);
+    let value = checked_range(len_range.end, len, 1, data.len())?;
+    Some((data[pos + 1], data[pos + 2], value))
+}
+
 /// Validate IPTC IIM dataset framing without interpreting individual
-/// fields: every dataset starts with the `0x1C` tag marker, followed by a
-/// record number, dataset number, and a length (standard 2-byte form, or
-/// the rarely-used extended form where the top bit of the first length
-/// byte signals a count of following length-bytes). Returns `false` on any
-/// truncation or malformed tag so the caller can reject the whole record
-/// rather than trust partially-parsed data.
+/// fields. Returns `false` on any malformed dataset so the caller can reject
+/// the whole record rather than trust partially-parsed data.
 fn validate_iptc_iim(data: &[u8]) -> bool {
-    let mut pos = 0usize;
+    let mut pos = 0;
     while pos < data.len() {
-        if data[pos] != 0x1C {
-            return false;
-        }
-        let header_range = match checked_range(pos, 3, 1, data.len()) {
-            Some(r) => r,
+        match read_dataset(data, pos) {
+            Some((_, _, value)) => pos = value.end,
             None => return false,
-        };
-        let mut p = header_range.end;
-
-        if p >= data.len() {
-            return false;
         }
-        let first = data[p];
-        let value_len = if first & 0x80 != 0 {
-            let n = (first & 0x7F) as usize;
-            p += 1;
-            if n > std::mem::size_of::<usize>() {
-                return false;
-            }
-            let len_range = match checked_range(p, n, 1, data.len()) {
-                Some(r) => r,
-                None => return false,
-            };
-            let mut len: usize = 0;
-            for &b in &data[len_range.clone()] {
-                len = (len << 8) | b as usize;
-            }
-            p = len_range.end;
-            len
-        } else {
-            let len_range = match checked_range(p, 2, 1, data.len()) {
-                Some(r) => r,
-                None => return false,
-            };
-            let len =
-                u16::from_be_bytes([data[len_range.start], data[len_range.start + 1]]) as usize;
-            p = len_range.end;
-            len
-        };
-
-        let value_range = match checked_range(p, value_len, 1, data.len()) {
-            Some(r) => r,
-            None => return false,
-        };
-        pos = value_range.end;
     }
     true
+}
+
+/// Drop every Credit dataset (2:110) whose value is exactly `credit`.
+/// `None` when nothing matched, so the caller can keep the original bytes.
+pub(crate) fn remove_credit(iim: &[u8], credit: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(iim.len());
+    let mut pos = 0;
+    while pos < iim.len() {
+        let (record, dataset, value) = read_dataset(iim, pos)?;
+        let end = value.end;
+        if (record, dataset) != (2, 110) || iim[value].trim_ascii() != credit {
+            out.extend_from_slice(&iim[pos..end]);
+        }
+        pos = end;
+    }
+    (out.len() != iim.len()).then_some(out)
 }
 
 #[cfg(test)]

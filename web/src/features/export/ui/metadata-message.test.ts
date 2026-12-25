@@ -32,6 +32,7 @@ const ALL_REASONS = [
   "unverified",
   "limit_exceeded",
   "merge_failed",
+  "removed_by_request",
 ] as const satisfies readonly MetadataIssueReason[];
 
 function makeI18n(lng: "en" | "ru") {
@@ -175,4 +176,27 @@ it("has an English and a Russian label for every generated metadata category and
       expect(label).not.toBe(reason);
     }
   }
+});
+
+const REQUESTED = [
+  { category: "xmp", reason: "removed_by_request", field: "DigitalSourceType" },
+  { category: "iptc", reason: "removed_by_request", field: "2:110" },
+] satisfies MetadataReport["issues"];
+
+it("confirms requested AI removals without a loss warning", () => {
+  const el = render({ kind: "report", report: { issues: REQUESTED } });
+  expect(el.textContent).toBe("AI metadata removed: DigitalSourceType, 2:110");
+  expect(el.querySelectorAll('[role="status"]')).toHaveLength(1);
+});
+
+it("keeps requested AI removals out of the loss warning", () => {
+  const el = render({
+    kind: "report",
+    report: {
+      issues: [...REQUESTED, { category: "exif", reason: "malformed", field: "orientation" }],
+    },
+  });
+  expect(el.textContent).toContain("AI metadata removed: DigitalSourceType, 2:110");
+  expect(el.textContent).toContain(en.download.metadataPartial);
+  expect(el.textContent).not.toContain("at your request");
 });

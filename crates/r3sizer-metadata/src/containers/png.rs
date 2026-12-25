@@ -290,6 +290,33 @@ fn handle_text(data: &[u8], collector: &mut Collector) {
     );
 }
 
+/// Split a stored text chunk into its keyword and uncompressed text.
+/// `None` when it can't be read within `max` bytes.
+pub(crate) fn text_entry(kind: &[u8; 4], data: &[u8], max: usize) -> Option<(String, Vec<u8>)> {
+    let split_nul = |d: &'_ [u8]| -> Option<usize> { d.iter().position(|&b| b == 0) };
+    let keyword_end = split_nul(data)?;
+    let rest = &data[keyword_end + 1..];
+    let (compressed, text) = match kind {
+        b"tEXt" => (false, rest),
+        b"zTXt" => (true, rest.get(1..)?),
+        b"iTXt" => {
+            // compression flag, compression method, language\0, translated\0
+            let after_flags = rest.get(2..)?;
+            let after_language = &after_flags[split_nul(after_flags)? + 1..];
+            let text = &after_language[split_nul(after_language)? + 1..];
+            (rest[0] == 1, text)
+        }
+        _ => return None,
+    };
+    let text = if compressed {
+        inflate_bounded(text, max).ok()?
+    } else {
+        text.to_vec()
+    };
+    let keyword = String::from_utf8_lossy(&data[..keyword_end]).into_owned();
+    Some((keyword, text))
+}
+
 fn handle_ztxt(data: &[u8], collector: &mut Collector) {
     let Some(nul) = data.iter().position(|&b| b == 0) else {
         collector.push_issue(

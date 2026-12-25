@@ -124,7 +124,7 @@ describe("worker transport (real wasm.ts, fake Worker)", () => {
     const req = sent.data.metadataRequest as { source: Uint8Array; encoded: Uint8Array };
     expect([...req.source]).toEqual([1, 2]);
     expect([...req.encoded]).toEqual([3, 4, 5]);
-    expect(sent.data.metadataRequest).toMatchObject({ facts });
+    expect(sent.data.metadataRequest).toMatchObject({ facts, strip_ai: false });
     expect(sent.transfer).toHaveLength(2);
     for (const buf of sent.transfer) expect((buf as ArrayBuffer).byteLength).toBe(0);
     // Caller-owned data is untouched by the transfer.
@@ -135,6 +135,15 @@ describe("worker transport (real wasm.ts, fake Worker)", () => {
     expect(result.blob.type).toBe("image/jpeg");
     expect(await bytesOf(result.blob)).toEqual([9, 8, 7]);
     expect(result.report).toEqual({ issues: [] });
+  });
+
+  it("asks the worker to strip AI metadata when requested", async () => {
+    vi.mocked(exportMetadata).mockResolvedValue({
+      bytes: new Uint8Array([9]),
+      report: { issues: [] },
+    });
+    await preserveEncodedMetadata(new File(["s"], "a.jpg"), new Blob(["e"]), facts, true);
+    expect(vi.mocked(exportMetadata).mock.calls.at(-1)![0]).toMatchObject({ strip_ai: true });
   });
 
   it("falls back with merge_failed on a worker error response", async () => {

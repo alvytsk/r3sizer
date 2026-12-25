@@ -283,3 +283,94 @@ fn walk_images(root: &std::path::Path) -> Vec<PathBuf> {
     }
     out
 }
+
+// ---------------------------------------------------------------------------
+// --strip-ai-metadata
+// ---------------------------------------------------------------------------
+
+const AI_MARKER: &[u8] = b"trainedAlgorithmicMedia";
+
+/// The plain JPEG fixture with an AI-labelled XMP packet after its SOI.
+fn write_ai_labelled_jpeg(path: &std::path::Path) {
+    let plain = include_bytes!("../../r3sizer-metadata/tests/fixtures/plain.jpg");
+    let xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+        <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+        <rdf:Description xmlns:e=\"http://iptc.org/std/Iptc4xmpExt/2008-02-29/\" \
+        e:DigitalSourceType=\"http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia\"/>\
+        </rdf:RDF></x:xmpmeta>";
+    let mut bytes = plain[..2].to_vec();
+    bytes.extend_from_slice(&[0xFF, 0xE1]);
+    bytes.extend_from_slice(&((xmp.len() + 2) as u16).to_be_bytes());
+    bytes.extend_from_slice(xmp);
+    bytes.extend_from_slice(&plain[2..]);
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn has_ai_marker(path: &std::path::Path) -> bool {
+    std::fs::read(path)
+        .unwrap()
+        .windows(AI_MARKER.len())
+        .any(|w| w == AI_MARKER)
+}
+
+#[test]
+fn process_strips_ai_metadata_only_when_asked() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("in.jpg");
+    let dst = dir.path().join("out.png");
+    write_ai_labelled_jpeg(&src);
+    let run = |extra: &[&str]| {
+        cmd()
+            .args(["process", "-i"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&dst)
+            .args(["--width", "16", "--height", "8", "--output-format", "json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    assert!(run(&[]).status.success());
+    assert!(has_ai_marker(&dst));
+
+    let output = run(&["--strip-ai-metadata"]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(!has_ai_marker(&dst));
+    assert!(stderr.contains(&format!(
+        "note: {}: metadata xmp/removed_by_request (DigitalSourceType)",
+        dst.display()
+    )));
+    assert!(!String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("removed_by_request"));
+}
+
+#[test]
+fn sweep_strips_ai_metadata() {
+    let dir = TempDir::new().unwrap();
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    let summary = dir.path().join("summary.json");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    write_ai_labelled_jpeg(&in_dir.join("photo.jpg"));
+
+    let output = cmd()
+        .args(["sweep", "--in-dir"])
+        .arg(&in_dir)
+        .arg("--out-dir")
+        .arg(&out_dir)
+        .arg("--summary")
+        .arg(&summary)
+        .args(["--width", "16", "--height", "8", "--strip-ai-metadata"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(!has_ai_marker(&out_dir.join("photo.png")));
+    assert!(stderr.contains("xmp/removed_by_request (DigitalSourceType)"));
+    assert!(!std::fs::read_to_string(&summary)
+        .unwrap()
+        .contains("removed_by_request"));
+}

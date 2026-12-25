@@ -1,6 +1,7 @@
 import { ArrowLeftRight, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useExportPrefsStore } from "@/entities/export-preferences";
 import { useImageStore } from "@/entities/images";
 import { useDebouncedUpdateParams, useThrottledUpdateParams } from "@/features/parameter-editing";
 import type { MetricWeights } from "@/shared/lib";
@@ -42,6 +43,9 @@ export function ParameterPanel() {
   const sourceWidth = useImageStore((s) => s.sourceWidth);
   const lockDimensions = useImageStore((s) => s.lockDimensions);
   const setLockDimensions = useImageStore((s) => s.setLockDimensions);
+
+  const stripAiMetadata = useExportPrefsStore((s) => s.stripAiMetadata);
+  const setStripAiMetadata = useExportPrefsStore((s) => s.setStripAiMetadata);
 
   const matchingPreset = ALL_PRESETS.find(
     (p) => p.w === params.target_width && p.h === params.target_height,
@@ -694,6 +698,25 @@ export function ParameterPanel() {
               </div>
             </CollapsibleContent>
           </Collapsible>
+        </div>
+
+        {/* Export — applied on save, never requires a reprocess */}
+        <div className="space-y-2">
+          <SectionLabel>{t("params.export")}</SectionLabel>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="strip-ai"
+              checked={stripAiMetadata}
+              onCheckedChange={setStripAiMetadata}
+              aria-describedby="strip-ai-hint"
+            />
+            <Label htmlFor="strip-ai" className="text-[13px] text-muted-foreground">
+              {t("download.stripAiMetadata")}
+            </Label>
+          </div>
+          <p id="strip-ai-hint" className="text-xs leading-relaxed text-muted-foreground">
+            {t("download.stripAiMetadataHint")}
+          </p>
         </div>
       </div>
     </TooltipProvider>

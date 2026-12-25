@@ -12,8 +12,11 @@ export type ExportFormat = "jpeg" | "png" | "webp";
 interface ExportPrefsState {
   exportFormat: ExportFormat;
   exportQuality: number;
+  /** Leave known AI markers out of the exported metadata. */
+  stripAiMetadata: boolean;
   setExportFormat: (format: ExportFormat) => void;
   setExportQuality: (quality: number) => void;
+  setStripAiMetadata: (value: boolean) => void;
 }
 
 const saved = loadPrefs();
@@ -21,6 +24,7 @@ const saved = loadPrefs();
 export const useExportPrefsStore = create<ExportPrefsState>((set) => ({
   exportFormat: (saved.exportFormat as ExportFormat) ?? "jpeg",
   exportQuality: saved.exportQuality ?? 90,
+  stripAiMetadata: saved.stripAiMetadata ?? false,
   setExportFormat: (format) => {
     savePrefs({ exportFormat: format });
     set({ exportFormat: format });
@@ -28,5 +32,9 @@ export const useExportPrefsStore = create<ExportPrefsState>((set) => ({
   setExportQuality: (quality) => {
     savePrefs({ exportQuality: quality });
     set({ exportQuality: quality });
+  },
+  setStripAiMetadata: (value) => {
+    savePrefs({ stripAiMetadata: value });
+    set({ stripAiMetadata: value });
   },
 }));
